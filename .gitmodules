@@ -1,0 +1,12 @@
+[submodule "external/research/mvp"]
+	path = external/research/mvp
+	url = https://github.com/ir413/mvp.git
+[submodule "external/research/gnn-spatial-strain-shm"]
+	path = external/research/gnn-spatial-strain-shm
+	url = https://github.com/johnstamly/GNN-Spatial-Strain-SHM.git
+[submodule "external/research/prosoro"]
+	path = external/research/prosoro
+	url = https://github.com/ancorasir/ProSoRo.git
+[submodule "external/research/soft-robotic-tongs"]
+	path = external/research/soft-robotic-tongs
+	url = https://github.com/bionicdl-sustech/SoftRoboticTongs.git
