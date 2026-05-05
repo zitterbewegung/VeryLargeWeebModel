@@ -15,7 +15,7 @@ dataset_type = 'uavscenes'
 
 # Only use AMtown (the only scene we have downloaded)
 uavscenes_scenes = ['AMtown']
-uavscenes_interval = 1
+uavscenes_interval = 5  # 5 = keyframes (available on HuggingFace), 1 = full data (not on HF)
 
 # SMALL grid for fast local testing (50x50x30 vs 200x200x120)
 point_cloud_range = [-20.0, -20.0, -5.0, 20.0, 20.0, 25.0]
@@ -43,7 +43,7 @@ dataset_config = dict(
     ego_frame=False,  # UAVScenes LiDAR is already in sensor-local frame
     fallback_to_lidar_center=True,
     min_in_range_ratio=0.01,
-    pose_dim=13,
+    pose_dim=15,
     val_ratio=0.1,
     test_ratio=0.1,
 )
@@ -65,7 +65,7 @@ model = dict(
     num_heads=4,
     transformer_dim=128,
     dropout=0.1,
-    pose_dim=13,
+    pose_dim=15,
     uncertainty_dim=6,
     place_embedding_dim=128,
     enable_uncertainty=True,
@@ -75,7 +75,7 @@ model = dict(
 
 loss = dict(
     occ_weight=1.0,
-    pos_weight=10.0,
+    recall_weight=10.0,
     pose_weight=0.5,
     uncertainty_weight=0.1,
     reloc_weight=0.2,

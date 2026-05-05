@@ -40,12 +40,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import glob
 
-try:
-    from pyquaternion import Quaternion
-    HAS_QUATERNION = True
-except ImportError:
-    HAS_QUATERNION = False
-    Quaternion = None
+from dataset.rotation_utils import (
+    quat_wxyz_to_rotation_6d_np,
+    rotation_matrix_to_6d_np,
+    pose_13d_to_15d,
+)
+
 
 
 @dataclass
@@ -83,8 +83,8 @@ class UAVScenesConfig:
     fallback_to_lidar_center: bool = True
     min_in_range_ratio: float = 0.01
 
-    # Pose format: 13D = position(3) + quaternion(4) + linear_vel(3) + angular_vel(3)
-    pose_dim: int = 13
+    # Pose format: 15D = position(3) + rotation_6d(6) + linear_vel(3) + angular_vel(3)
+    pose_dim: int = 15
     # Clamp velocities to physical UAV limits.  GPS/GNSS noise causes
     # finite-difference velocity estimates to spike to 100s of m/s,
     # which drives uncertainty NLL loss to explode.
@@ -453,7 +453,7 @@ class UAVScenesDataset(Dataset):
             frame_idx: The frame index in the sequence
             frame_filename: Optional filename for matching (e.g., 'image1658137057.641204937_lidar...')
 
-        Returns 13D pose: position(3) + quaternion(4) + linear_vel(3) + angular_vel(3)
+        Returns 15D pose: position(3) + rotation_6d(6) + linear_vel(3) + angular_vel(3)
         """
         # Option 1: Use cached sampleinfos (HuggingFace format)
         if scene_folder in self._sampleinfos_cache:
@@ -510,66 +510,28 @@ class UAVScenesDataset(Dataset):
              [r31, r32, r33, tz],
              [0,   0,   0,   1]]
 
-        Returns 13D pose: position(3) + quaternion(4) + linear_vel(3) + angular_vel(3)
+        Returns 15D pose: position(3) + rotation_6d(6) + linear_vel(3) + angular_vel(3)
         """
         T = np.array(t4x4, dtype=np.float64)
 
         # Extract translation
         position = T[:3, 3].astype(np.float32)
 
-        # Extract rotation matrix and convert to quaternion
+        # Extract rotation matrix and convert to 6D rotation representation
         R = T[:3, :3]
-        quat = self._rotation_matrix_to_quaternion(R)
+        rot_6d = rotation_matrix_to_6d_np(R)
 
         # Velocities not available in sampleinfos, will be computed from pose differences
         lin_vel = np.zeros(3, dtype=np.float32)
         ang_vel = np.zeros(3, dtype=np.float32)
 
-        return np.concatenate([position, quat, lin_vel, ang_vel]).astype(np.float32)
-
-    def _rotation_matrix_to_quaternion(self, R: np.ndarray) -> np.ndarray:
-        """Convert 3x3 rotation matrix to quaternion [w, x, y, z]."""
-        if HAS_QUATERNION:
-            q = Quaternion(matrix=R)
-            return np.array([q.w, q.x, q.y, q.z], dtype=np.float32)
-
-        # Manual conversion (Shepperd's method)
-        trace = np.trace(R)
-
-        if trace > 0:
-            s = 0.5 / np.sqrt(trace + 1.0)
-            w = 0.25 / s
-            x = (R[2, 1] - R[1, 2]) * s
-            y = (R[0, 2] - R[2, 0]) * s
-            z = (R[1, 0] - R[0, 1]) * s
-        elif R[0, 0] > R[1, 1] and R[0, 0] > R[2, 2]:
-            s = 2.0 * np.sqrt(1.0 + R[0, 0] - R[1, 1] - R[2, 2])
-            w = (R[2, 1] - R[1, 2]) / s
-            x = 0.25 * s
-            y = (R[0, 1] + R[1, 0]) / s
-            z = (R[0, 2] + R[2, 0]) / s
-        elif R[1, 1] > R[2, 2]:
-            s = 2.0 * np.sqrt(1.0 + R[1, 1] - R[0, 0] - R[2, 2])
-            w = (R[0, 2] - R[2, 0]) / s
-            x = (R[0, 1] + R[1, 0]) / s
-            y = 0.25 * s
-            z = (R[1, 2] + R[2, 1]) / s
-        else:
-            s = 2.0 * np.sqrt(1.0 + R[2, 2] - R[0, 0] - R[1, 1])
-            w = (R[1, 0] - R[0, 1]) / s
-            x = (R[0, 2] + R[2, 0]) / s
-            y = (R[1, 2] + R[2, 1]) / s
-            z = 0.25 * s
-
-        # Normalize quaternion (return identity if degenerate)
-        quat = np.array([w, x, y, z], dtype=np.float32)
-        norm = np.linalg.norm(quat)
-        if norm < 1e-8:
-            return np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
-        return quat / norm
+        return np.concatenate([position, rot_6d, lin_vel, ang_vel]).astype(np.float32)
 
     def _parse_pose_json(self, pose_data: Dict) -> np.ndarray:
-        """Parse pose from JSON format."""
+        """Parse pose from JSON format.
+
+        Returns 15D pose: position(3) + rotation_6d(6) + linear_vel(3) + angular_vel(3)
+        """
         # Handle different JSON formats
         if 'position' in pose_data:
             pos = np.array([pose_data['position']['x'],
@@ -590,6 +552,9 @@ class UAVScenesDataset(Dataset):
         else:
             quat = np.array([1, 0, 0, 0])
 
+        # Convert quaternion [w,x,y,z] to 6D rotation
+        rot_6d = quat_wxyz_to_rotation_6d_np(quat.astype(np.float32))
+
         # Velocities (if available)
         if 'velocity' in pose_data:
             lin_vel = np.array([pose_data['velocity']['linear']['x'],
@@ -605,46 +570,24 @@ class UAVScenesDataset(Dataset):
             lin_vel = np.zeros(3)
             ang_vel = np.zeros(3)
 
-        return np.concatenate([pos, quat, lin_vel, ang_vel]).astype(np.float32)
-
-    def _quaternion_to_rotation_matrix(self, quat: np.ndarray) -> np.ndarray:
-        """Convert quaternion [w, x, y, z] to rotation matrix."""
-        w, x, y, z = quat
-        n = w * w + x * x + y * y + z * z
-        if n < 1e-8:
-            return np.eye(3, dtype=np.float32)
-        s = 2.0 / n
-
-        wx = s * w * x
-        wy = s * w * y
-        wz = s * w * z
-        xx = s * x * x
-        xy = s * x * y
-        xz = s * x * z
-        yy = s * y * y
-        yz = s * y * z
-        zz = s * z * z
-
-        return np.array([
-            [1.0 - (yy + zz), xy - wz, xz + wy],
-            [xy + wz, 1.0 - (xx + zz), yz - wx],
-            [xz - wy, yz + wx, 1.0 - (xx + yy)],
-        ], dtype=np.float32)
+        return np.concatenate([pos, rot_6d, lin_vel, ang_vel]).astype(np.float32)
 
     def _transform_points_to_ego(self, points: np.ndarray, pose: np.ndarray) -> np.ndarray:
         """Transform world-frame points into ego frame using pose.
 
-        Convention: pose = [x, y, z, qw, qx, qy, qz, ...] defines the
-        ego-to-world transform T4x4 = [R | t; 0 | 1].  To go from world
+        Convention: pose = [x, y, z, r1x, r1y, r1z, r2x, r2y, r2z, ...] defines
+        the ego-to-world transform T4x4 = [R | t; 0 | 1].  To go from world
         to ego we apply the inverse: p_ego = R^T @ (p_world - t).
         R is orthogonal so R^-1 = R^T — no matrix inversion needed.
         """
         if points.shape[0] == 0:
             return points
 
+        from dataset.rotation_utils import rotation_6d_to_matrix_np
+
         position = pose[:3].astype(np.float32)
-        quat = pose[3:7].astype(np.float32)
-        R = self._quaternion_to_rotation_matrix(quat)
+        rot_6d = pose[3:9].astype(np.float32)
+        R = rotation_6d_to_matrix_np(rot_6d)
 
         xyz = points[:, :3].astype(np.float32)
         # Apply world→ego: p_ego = R^T @ (p_world - t)
@@ -741,7 +684,10 @@ class UAVScenesDataset(Dataset):
         return points, sequence_origin, False
 
     def _load_pose_from_txt(self, poses_file: Path, frame_id: int) -> np.ndarray:
-        """Load pose from TUM-style poses.txt file."""
+        """Load pose from TUM-style poses.txt file.
+
+        Returns 15D pose: position(3) + rotation_6d(6) + linear_vel(3) + angular_vel(3)
+        """
         # Format: timestamp tx ty tz qx qy qz qw
         with open(poses_file) as f:
             lines = f.readlines()
@@ -753,9 +699,10 @@ class UAVScenesDataset(Dataset):
                 if ts == frame_id:
                     tx, ty, tz = float(parts[1]), float(parts[2]), float(parts[3])
                     qx, qy, qz, qw = float(parts[4]), float(parts[5]), float(parts[6]), float(parts[7])
-                    return np.array([tx, ty, tz, qw, qx, qy, qz, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+                    pose_13d = np.array([tx, ty, tz, qw, qx, qy, qz, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+                    return pose_13d_to_15d(pose_13d)
 
-        return np.zeros(13, dtype=np.float32)
+        return None
 
     def _load_pose_from_sampleinfos(self, sampleinfos_path: Path, run: str, frame_id: int) -> np.ndarray:
         """Load pose from UAVScenes sampleinfos_interpolated.json."""
@@ -769,7 +716,7 @@ class UAVScenesDataset(Dataset):
             if frame_key in frames:
                 return self._parse_pose_json(frames[frame_key])
 
-        return np.zeros(13, dtype=np.float32)
+        return None
 
     def _points_to_occupancy(self, points: np.ndarray) -> np.ndarray:
         """Convert point cloud to occupancy grid."""
@@ -801,25 +748,34 @@ class UAVScenesDataset(Dataset):
         return occupancy
 
     def _compute_velocity(self, pose_curr: np.ndarray, pose_prev: np.ndarray, dt: float) -> np.ndarray:
-        """Compute velocities from pose difference."""
+        """Compute velocities from pose difference.
+
+        Poses are 15D: position(3) + rotation_6d(6) + linear_vel(3) + angular_vel(3).
+        Velocity slots are at indices 9:12 (linear) and 12:15 (angular).
+        """
         if dt <= 0:
             return pose_curr
 
-        # Linear velocity
+        # Linear velocity from position difference
         lin_vel = (pose_curr[:3] - pose_prev[:3]) / dt
 
-        # Angular velocity from quaternion difference
-        if HAS_QUATERNION:
-            q_curr = Quaternion(pose_curr[3], pose_curr[4], pose_curr[5], pose_curr[6])
-            q_prev = Quaternion(pose_prev[3], pose_prev[4], pose_prev[5], pose_prev[6])
-            q_diff = q_curr * q_prev.inverse
-            angle = 2 * np.arccos(np.clip(q_diff.w, -1, 1))
-            sin_half = np.sin(angle / 2)
-            if sin_half > 1e-6:
-                axis = np.array([q_diff.x, q_diff.y, q_diff.z]) / sin_half
-                ang_vel = axis * angle / dt
-            else:
-                ang_vel = np.zeros(3)
+        # Angular velocity from rotation difference
+        # Recover rotation matrices from 6D representations, then compute
+        # axis-angle of R_diff = R_curr @ R_prev^T
+        from dataset.rotation_utils import rotation_6d_to_matrix_np
+        R_curr = rotation_6d_to_matrix_np(pose_curr[3:9])
+        R_prev = rotation_6d_to_matrix_np(pose_prev[3:9])
+        R_diff = R_curr @ R_prev.T
+        # Axis-angle extraction from rotation matrix
+        trace_val = np.clip((np.trace(R_diff) - 1) / 2, -1.0, 1.0)
+        angle = np.arccos(trace_val)
+        if angle > 1e-6:
+            skew = (R_diff - R_diff.T) / 2
+            axis = np.array([skew[2, 1], skew[0, 2], skew[1, 0]])
+            axis_norm = np.linalg.norm(axis)
+            if axis_norm > 1e-8:
+                axis = axis / axis_norm
+            ang_vel = axis * angle / dt
         else:
             ang_vel = np.zeros(3)
 
@@ -829,8 +785,8 @@ class UAVScenesDataset(Dataset):
 
         # Return a copy with computed velocities to avoid in-place mutation
         result = pose_curr.copy()
-        result[7:10] = lin_vel
-        result[10:13] = ang_vel
+        result[9:12] = lin_vel
+        result[12:15] = ang_vel
 
         return result
 
@@ -887,13 +843,12 @@ class UAVScenesDataset(Dataset):
                 return None
 
             points, sequence_origin, used_lidar_center = self._align_points(points, pose, sequence_origin)
-            if used_lidar_center and sequence_origin is not None:
-                pose = pose.copy()
-                pose[:3] = pose[:3] - sequence_origin
+            # Note: per-frame position shift removed — normalize_pose_to_first_frame
+            # already makes positions sequence-relative, so shifting here would double-subtract.
             occ = self._points_to_occupancy(points)
 
-            # Compute velocities if not provided
-            if prev_pose is not None and np.allclose(pose[7:], 0):
+            # Compute velocities if not provided (velocity starts at index 9 in 15D)
+            if prev_pose is not None and np.allclose(pose[9:], 0):
                 pose = self._compute_velocity(pose, prev_pose, dt=frame_dt)
 
             history_occ.append(occ)
@@ -921,12 +876,10 @@ class UAVScenesDataset(Dataset):
                 return None
 
             points, sequence_origin, used_lidar_center = self._align_points(points, pose, sequence_origin)
-            if used_lidar_center and sequence_origin is not None:
-                pose = pose.copy()
-                pose[:3] = pose[:3] - sequence_origin
+            # Note: per-frame position shift removed — normalize_pose_to_first_frame handles this.
             occ = self._points_to_occupancy(points)
 
-            if prev_pose is not None and np.allclose(pose[7:], 0):
+            if prev_pose is not None and np.allclose(pose[9:], 0):
                 pose = self._compute_velocity(pose, prev_pose, dt=frame_dt)
 
             future_occ.append(occ)
@@ -950,6 +903,7 @@ class UAVScenesDataset(Dataset):
             'scene': scene,
             'scene_folder': scene_folder,
             'domain_tag': 'real',
+            'frame': 'ego' if self.config.ego_frame else 'sensor',
         }
 
         if self.transform is not None:
@@ -989,7 +943,7 @@ def collate_fn(batch: List[Dict]) -> Dict[str, torch.Tensor]:
             ) from e
 
     # Preserve metadata as lists (for logging / debugging)
-    for key in ('scene', 'scene_folder', 'domain_tag'):
+    for key in ('scene', 'scene_folder', 'domain_tag', 'frame'):
         if key in batch[0]:
             collated[key] = [b[key] for b in batch]
 

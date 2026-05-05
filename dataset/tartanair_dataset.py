@@ -44,6 +44,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import cv2
 
+from dataset.rotation_utils import pose_13d_to_15d
+
 cv2.setNumThreads(0)  # Avoid OpenCV threading issues
 
 
@@ -87,8 +89,8 @@ class TartanAirConfig:
     cx: float = 320.0
     cy: float = 240.0
 
-    # Pose format: 13D = position(3) + quaternion(4) + linear_vel(3) + angular_vel(3)
-    pose_dim: int = 13
+    # Pose format: 15D = position(3) + rotation_6d(6) + linear_vel(3) + angular_vel(3)
+    pose_dim: int = 15
 
     @property
     def grid_size(self) -> Tuple[int, int, int]:
@@ -307,10 +309,10 @@ class TartanAirDataset(Dataset):
 
     def _pose_to_tensor(self, pose: np.ndarray) -> np.ndarray:
         """
-        Convert TartanAir pose to 13D tensor.
+        Convert TartanAir pose to 15D tensor (6D rotation representation).
 
         Input: [tx, ty, tz, qx, qy, qz, qw]
-        Output: [x, y, z, qw, qx, qy, qz, vx, vy, vz, wx, wy, wz]
+        Output: [x, y, z, r1x, r1y, r1z, r2x, r2y, r2z, vx, vy, vz, wx, wy, wz]
         """
         if len(pose) >= 7:
             # Reorder quaternion: TartanAir uses xyzw, we use wxyz
@@ -320,9 +322,10 @@ class TartanAirDataset(Dataset):
             linear_vel = np.zeros(3, dtype=np.float32)
             angular_vel = np.zeros(3, dtype=np.float32)
 
-            return np.concatenate([position, quat, linear_vel, angular_vel]).astype(np.float32)
+            pose_13d = np.concatenate([position, quat, linear_vel, angular_vel]).astype(np.float32)
+            return pose_13d_to_15d(pose_13d)
         else:
-            return np.zeros(13, dtype=np.float32)
+            return np.zeros(15, dtype=np.float32)
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -358,14 +361,15 @@ class TartanAirDataset(Dataset):
             future_poses.append(pose)
 
         result = {
-            'history_occupancy': torch.from_numpy(np.stack(history_occupancy)),
-            'history_poses': torch.from_numpy(np.stack(history_poses)),
-            'future_occupancy': torch.from_numpy(np.stack(future_occupancy)),
-            'future_poses': torch.from_numpy(np.stack(future_poses)),
-            'agent_type': 1,  # Aerial
+            'history_occupancy': torch.from_numpy(np.stack(history_occupancy)).float(),
+            'history_poses': torch.from_numpy(np.stack(history_poses)).float(),
+            'future_occupancy': torch.from_numpy(np.stack(future_occupancy)).float(),
+            'future_poses': torch.from_numpy(np.stack(future_poses)).float(),
+            'agent_type': torch.tensor(1),  # Aerial
             'env': sample['env'],
             'trajectory': sample['trajectory'],
             'domain_tag': 'sim',
+            'frame': 'world',
         }
 
         if self.transform is not None:

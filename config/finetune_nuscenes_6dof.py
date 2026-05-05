@@ -32,7 +32,7 @@ sys.path.insert(0, PROJECT_ROOT)
 data_root = os.environ.get('NUSCENES_ROOT', os.path.join(PROJECT_ROOT, 'data/nuscenes'))
 
 # nuScenes version: 'v1.0-mini' for testing, 'v1.0-trainval' for full training
-nuscenes_version = 'v1.0-mini'
+nuscenes_version = os.environ.get('NUSCENES_VERSION', 'v1.0-trainval')
 
 # Dataset type flag for train.py
 dataset_type = 'nuscenes_6dof'
@@ -94,7 +94,7 @@ dataset_config = dict(
     frame_skip=frame_skip,
     point_cloud_range=tuple(point_cloud_range),
     voxel_size=tuple(voxel_size),
-    pose_dim=13,
+    pose_dim=15,
 
     # 6DoF augmentation settings
     augment_6dof=augmentation_6dof['enabled'],
@@ -138,7 +138,7 @@ model = dict(
     dropout=0.1,
 
     # 6DoF settings
-    pose_dim=13,
+    pose_dim=15,
     uncertainty_dim=6,
     place_embedding_dim=256,
 
@@ -156,7 +156,7 @@ model = dict(
 loss = dict(
     # Occupancy prediction
     occ_weight=1.0,
-    pos_weight=10.0,
+    recall_weight=10.0,
 
     # 6DoF pose prediction
     pose_weight=0.5,

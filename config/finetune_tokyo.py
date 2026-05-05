@@ -135,7 +135,7 @@ model = dict(
     # Pose encoder/decoder
     pose_encoder=dict(
         type='PoseEncoder',
-        input_dim=13,  # x,y,z, quat(4), linear_vel(3), angular_vel(3)
+        input_dim=15,  # x,y,z, rot_6d(6), linear_vel(3), angular_vel(3)
         hidden_dim=256,
         output_dim=64,
         num_layers=2,
@@ -144,7 +144,7 @@ model = dict(
         type='PoseDecoder',
         input_dim=64,
         hidden_dim=256,
-        output_dim=13,
+        output_dim=15,
         num_layers=2,
     ),
 

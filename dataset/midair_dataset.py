@@ -43,10 +43,12 @@ import os
 import numpy as np
 import torch
 from torch.utils.data import Dataset
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from dataclasses import dataclass, field
 from pathlib import Path
 import cv2
+
+from dataset.rotation_utils import pose_13d_to_15d
 
 cv2.setNumThreads(0)
 
@@ -101,7 +103,7 @@ class MidAirConfig:
     cy: float = 512.0
 
     # Pose format
-    pose_dim: int = 13
+    pose_dim: int = 15
 
     # Use HDF5 for poses (faster) or interpolate from sparse GPS
     use_hdf5_poses: bool = True
@@ -144,7 +146,7 @@ class MidAirDataset(Dataset):
         ], dtype=np.float32)
 
         # Cache for HDF5 file handles
-        self._hdf5_cache: Dict[str, h5py.File] = {}
+        self._hdf5_cache: Dict[str, Any] = {}  # h5py.File values when h5py is available
 
         # Build sample index
         self.samples = self._build_sample_index()
@@ -313,14 +315,19 @@ class MidAirDataset(Dataset):
                         attitudes = attitudes[::step]
                         velocities = velocities[::step]
 
-                        # Build pose array [N, 13]
-                        poses = np.zeros((len(positions), 13), dtype=np.float32)
-                        poses[:, :3] = positions
-                        poses[:, 3:7] = attitudes  # Already wxyz
-                        poses[:, 7:10] = velocities
+                        # Build pose array as 13D first, then convert to 15D
+                        poses_13d = np.zeros((len(positions), 13), dtype=np.float32)
+                        poses_13d[:, :3] = positions
+                        poses_13d[:, 3:7] = attitudes  # Already wxyz
+                        poses_13d[:, 7:10] = velocities
                         # Angular velocity not provided, leave as zeros
 
-                        poses_dict[traj_name] = poses
+                        # Convert each pose from 13D (quaternion) to 15D (6D rotation)
+                        poses_15d = np.zeros((len(positions), 15), dtype=np.float32)
+                        for row_idx in range(len(positions)):
+                            poses_15d[row_idx] = pose_13d_to_15d(poses_13d[row_idx])
+
+                        poses_dict[traj_name] = poses_15d
 
         except Exception as e:
             print(f"Warning: Failed to load HDF5 poses from {hdf5_path}: {e}")
@@ -411,11 +418,18 @@ class MidAirDataset(Dataset):
         return occupancy
 
     def _pose_to_tensor(self, pose: Optional[np.ndarray]) -> np.ndarray:
-        """Convert pose to 13D tensor."""
-        if pose is not None and len(pose) >= 7:
-            return pose[:13].astype(np.float32)
-        else:
-            return np.zeros(13, dtype=np.float32)
+        """Convert pose to 15D tensor (6D rotation representation).
+
+        Handles both 13D (quaternion) and 15D (already 6D rotation) inputs.
+        _load_hdf5_poses returns 15D poses, so we must not double-convert.
+        """
+        if pose is None:
+            return np.zeros(15, dtype=np.float32)
+        if len(pose) == 15:
+            return pose.astype(np.float32)  # Already 15D from _load_hdf5_poses
+        if len(pose) >= 13:
+            return pose_13d_to_15d(pose[:13].astype(np.float32))
+        return np.zeros(15, dtype=np.float32)
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -449,15 +463,16 @@ class MidAirDataset(Dataset):
             future_poses.append(pose)
 
         result = {
-            'history_occupancy': torch.from_numpy(np.stack(history_occupancy)),
-            'history_poses': torch.from_numpy(np.stack(history_poses)),
-            'future_occupancy': torch.from_numpy(np.stack(future_occupancy)),
-            'future_poses': torch.from_numpy(np.stack(future_poses)),
-            'agent_type': 1,  # Aerial
+            'history_occupancy': torch.from_numpy(np.stack(history_occupancy)).float(),
+            'history_poses': torch.from_numpy(np.stack(history_poses)).float(),
+            'future_occupancy': torch.from_numpy(np.stack(future_occupancy)).float(),
+            'future_poses': torch.from_numpy(np.stack(future_poses)).float(),
+            'agent_type': torch.tensor(1),  # Aerial
             'env': sample['env'],
             'climate': sample['climate'],
             'trajectory': sample['trajectory'],
             'domain_tag': 'sim',
+            'frame': 'world',
         }
 
         if self.transform is not None:

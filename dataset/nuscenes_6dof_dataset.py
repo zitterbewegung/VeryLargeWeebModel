@@ -36,6 +36,8 @@ from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass, field
 import warnings
 
+from dataset.rotation_utils import quat_wxyz_to_rotation_6d_np, pose_13d_to_15d, rotation_matrix_to_6d_np, rotation_6d_to_matrix_np
+
 try:
     from nuscenes.nuscenes import NuScenes
     from nuscenes.utils.splits import create_splits_scenes
@@ -64,8 +66,8 @@ class NuScenes6DoFConfig:
     point_cloud_range: Tuple[float, ...] = (-40.0, -40.0, -1.0, 40.0, 40.0, 5.4)
     voxel_size: Tuple[float, float, float] = (0.4, 0.4, 0.4)
 
-    # Pose format: 13D = position(3) + quaternion(4) + linear_vel(3) + angular_vel(3)
-    pose_dim: int = 13
+    # Pose format: 15D = position(3) + rotation_6d(6) + linear_vel(3) + angular_vel(3)
+    pose_dim: int = 15
 
     # ========== 6DoF Augmentation Settings ==========
     # Enable/disable 6DoF augmentation (for ablation studies)
@@ -200,40 +202,36 @@ class Transform6DoF:
 
     def transform_pose(self, pose: np.ndarray) -> np.ndarray:
         """
-        Transform a 13D pose with current transformation.
+        Transform a 15D pose with current transformation.
 
         Args:
-            pose: [13] = position(3) + quaternion(4) + linear_vel(3) + angular_vel(3)
+            pose: [15] = position(3) + rotation_6d(6) + linear_vel(3) + angular_vel(3)
 
         Returns:
-            transformed_pose: [13] transformed pose
+            transformed_pose: [15] transformed pose
         """
         if self._current_rotation is None:
             self.sample_transformation()
 
         # Extract components
         position = pose[:3]
-        quaternion = pose[3:7]  # qw, qx, qy, qz
-        linear_vel = pose[7:10]
-        angular_vel = pose[10:13]
+        rot_6d = pose[3:9]
+        linear_vel = pose[9:12]
+        angular_vel = pose[12:15]
 
         # Transform position
         new_position = self._current_rotation @ position + self._current_translation
 
-        # Transform quaternion
-        if Quaternion is not None:
-            q_orig = Quaternion(quaternion[0], quaternion[1], quaternion[2], quaternion[3])
-            q_aug = Quaternion(matrix=self._current_rotation)
-            q_new = q_aug * q_orig
-            new_quaternion = np.array([q_new.w, q_new.x, q_new.y, q_new.z])
-        else:
-            new_quaternion = quaternion  # Fallback: no rotation
+        # Transform rotation: convert 6D -> matrix, multiply, convert back to 6D
+        R_orig = rotation_6d_to_matrix_np(rot_6d)
+        R_new = self._current_rotation @ R_orig
+        new_rot_6d = rotation_matrix_to_6d_np(R_new)
 
         # Transform velocities (rotate only, no translation)
         new_linear_vel = self._current_rotation @ linear_vel
         new_angular_vel = self._current_rotation @ angular_vel
 
-        return np.concatenate([new_position, new_quaternion, new_linear_vel, new_angular_vel])
+        return np.concatenate([new_position, new_rot_6d, new_linear_vel, new_angular_vel])
 
     def reset(self):
         """Reset transformation (call at start of each sequence if using consistent aug)."""
@@ -341,12 +339,12 @@ class NuScenes6DoFDataset(Dataset):
             return points[:, :4]  # x, y, z, intensity
         return points[:, :3]  # x, y, z only
 
-    def _load_ego_pose_13d(self, sample_token: str, prev_token: Optional[str] = None) -> np.ndarray:
+    def _load_ego_pose(self, sample_token: str, prev_token: Optional[str] = None) -> np.ndarray:
         """
-        Load ego pose and compute velocities for 13D format.
+        Load ego pose and compute velocities, returning 15D format.
 
         Returns:
-            pose: [13] = position(3) + quaternion(4) + linear_vel(3) + angular_vel(3)
+            pose: [15] = position(3) + rotation_6d(6) + linear_vel(3) + angular_vel(3)
         """
         sample = self.nusc.get('sample', sample_token)
         lidar_token = sample['data']['LIDAR_TOP']
@@ -394,7 +392,8 @@ class NuScenes6DoFDataset(Dataset):
             linear_vel = np.zeros(3)
             angular_vel = np.zeros(3)
 
-        return np.concatenate([position, rotation, linear_vel, angular_vel])
+        pose_13d = np.concatenate([position, rotation, linear_vel, angular_vel])
+        return pose_13d_to_15d(pose_13d)
 
     def _points_to_occupancy(self, points: np.ndarray) -> np.ndarray:
         """Convert point cloud to occupancy grid."""
@@ -454,7 +453,7 @@ class NuScenes6DoFDataset(Dataset):
             occ = self._points_to_occupancy(points)
 
             # Load and transform pose
-            pose = self._load_ego_pose_13d(token, prev_token)
+            pose = self._load_ego_pose(token, prev_token)
             pose = self.transformer.transform_pose(pose)
 
             history_occ.append(occ)
@@ -473,7 +472,7 @@ class NuScenes6DoFDataset(Dataset):
             points = self.transformer.transform_points(points)
 
             occ = self._points_to_occupancy(points)
-            pose = self._load_ego_pose_13d(token, prev_token)
+            pose = self._load_ego_pose(token, prev_token)
             pose = self.transformer.transform_pose(pose)
 
             future_occ.append(occ)
@@ -488,6 +487,7 @@ class NuScenes6DoFDataset(Dataset):
             'agent_type': torch.tensor(0),  # 0 = ground (but augmented toward aerial)
             'scene_name': sample_info['scene_name'],
             'domain_tag': 'real',
+            'frame': 'ego',
         }
 
         if self.transform is not None:
@@ -498,13 +498,17 @@ class NuScenes6DoFDataset(Dataset):
 
 def collate_fn(batch: List[Dict]) -> Dict[str, torch.Tensor]:
     """Collate function for DataLoader."""
-    return {
+    collated = {
         'history_occupancy': torch.stack([b['history_occupancy'] for b in batch]),
         'future_occupancy': torch.stack([b['future_occupancy'] for b in batch]),
         'history_poses': torch.stack([b['history_poses'] for b in batch]),
         'future_poses': torch.stack([b['future_poses'] for b in batch]),
         'agent_type': torch.stack([b['agent_type'] for b in batch]),
     }
+    for key in ('scene_name', 'domain_tag', 'frame'):
+        if key in batch[0]:
+            collated[key] = [b[key] for b in batch]
+    return collated
 
 
 def create_dataloader(

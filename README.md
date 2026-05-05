@@ -1,16 +1,8 @@
 # AerialWorld (VeryLargeWeebModel)
-
-Occupancy world models for urban aerial navigation. Fine-tune [OccWorld](https://github.com/wzzheng/OccWorld) on Tokyo PLATEAU 3D city data with Gazebo simulation for 4D occupancy forecasting.
+https://sitch-tawny.vercel.app
+Occupancy world models for urban aerial navigation. This repository trains voxel-based future occupancy predictors on simulated and real navigation data, with Tokyo PLATEAU + Gazebo as the main synthetic environment and UAVScenes / nuScenes / Mid-Air / TartanAir as supporting datasets.
 
 **Paper:** [AerialWorld: Occupancy World Models for Urban Aerial Navigation](paper/main.tex)
-
-## Key Contributions
-
-1. First occupancy world model for aerial urban navigation
-2. Data generation pipeline using Tokyo PLATEAU 3D city data (CC BY 4.0)
-3. Multi-agent training (drone + rover perspectives)
-4. Anti-collapse loss design for extreme sparsity (~1% occupied voxels)
-5. Full open-source release
 
 ## Quick Start
 
@@ -19,20 +11,15 @@ Occupancy world models for urban aerial navigation. Fine-tune [OccWorld](https:/
 git clone https://github.com/zitterbewegung/VeryLargeWeebModel.git
 cd VeryLargeWeebModel
 
-# Option A: uv (recommended for local development)
+# Option A: uv (recommended)
 uv sync
 uv run python scripts/vlwm_cli.py setup
 uv run python scripts/vlwm_cli.py download
 uv run python scripts/vlwm_cli.py train
 
-# Option B: Cloud GPU (recommended)
-python scripts/vlwm_cli.py setup        # Auto-detects Vast.ai/Lambda/RunPod
-python scripts/vlwm_cli.py download     # Download data and pretrained models
-python scripts/vlwm_cli.py train        # Train with auto GPU detection
-
-# Option C: Manual pip
+# Option B: manual
 pip install -r requirements.txt
-python train.py --config config/finetune_tokyo.py --work-dir ./checkpoints
+python train.py --config config/finetune_tokyo.py --work-dir out/tokyo_run
 ```
 
 ### uv dependency groups
@@ -44,116 +31,122 @@ uv sync
 # Full training environment
 uv sync --group full
 
-# Open3D-focused setup
+# Open3D-focused environment
 uv sync --group open3d
-
-# Knot-search UI tooling
-uv sync --group ui
 ```
 
-## Architecture
+## What This Repo Actually Runs
 
-```
-Input: 4 history frames                    Output: 6 future frames
-[200×200×121 voxel grids]                  [200×200×121 voxel grids]
-         │                                          ▲
-         ▼                                          │
-┌─────────────────┐  ┌──────────────────┐  ┌───────────────┐
-│  VQVAE Encoder  │─▶│   Transformer    │─▶│ VQVAE Decoder │
-│  (frozen)       │  │   (trainable)    │  │ (frozen)      │
-└─────────────────┘  └──────────────────┘  └───────────────┘
-                            │
-                     ┌──────┴──────┐
-                     │ Pose Module │  ←── 13D pose (xyz + quat + vel)
-                     │ (trainable) │
-                     └─────────────┘
-```
+The intended entry point is [`scripts/vlwm_cli.py`](scripts/vlwm_cli.py). The CLI handles setup, downloads, sanity checks, deployment, and training command construction.
 
-### Voxel Grid
+The real training orchestrator is [`train.py`](train.py). A typical run is:
 
-| Parameter | Value |
-|-----------|-------|
-| Grid Size | 200 × 200 × 121 |
-| Voxel Size | 0.4m × 0.4m × 1.25m |
-| Range | 80m × 80m × 152m (X, Y, Z) |
-| Z Range | -2m to +150m (aerial) |
-| Occupancy Rate | ~0.83% |
+`config -> dataset loader -> model -> loss -> training loop -> validation -> checkpoints`
 
-### Loss Function
+Inside that path:
 
-Focal Loss + Dice Loss + Mean-Matching to handle extreme class imbalance:
-- **Focal Loss** (alpha=0.99, gamma=2): Focus on rare occupied voxels
-- **Dice Loss**: Overlap-based, robust to imbalance
-- **Mean-Matching** (weight=10): Prevents all-zero collapse
+- [`config/`](config) selects dataset type, grid geometry, optimizer defaults, and data roots.
+- [`dataset/`](dataset) converts each data source into a common sample format:
+  `history_occupancy`, `future_occupancy`, `history_poses`, `future_poses`.
+- [`models/`](models) contains the local model implementations.
+- [`losses/`](losses) handles sparse occupancy supervision and anti-collapse behavior.
+- [`training/`](training) contains argument parsing, checkpointing, epoch training, and validation helpers.
 
-## Training Data
+## Main Runtime Path
 
-| Dataset | Type | Use Case |
-|---------|------|----------|
-| Tokyo PLATEAU + Gazebo | Simulated urban | Aerial drone navigation |
-| nuScenes | Real driving | Ground vehicle baseline |
-| UAVScenes | Real aerial | Drone validation |
-| Mid-Air | Simulated flight | Multi-environment pretraining |
+1. [`scripts/vlwm_cli.py`](scripts/vlwm_cli.py) detects the machine, chooses batch size / AMP settings, and launches [`train.py`](train.py).
+2. [`train.py`](train.py) loads a Python config file and infers the dataset family.
+3. The dataset loader builds temporal windows of history and future occupancy / pose tensors.
+4. The model predicts future occupancy and, in 6DoF mode, future poses and optional auxiliary heads.
+5. Validation computes IoU, precision, recall, F1, and pose metrics.
+6. Checkpoints are written to `WORK_DIR/checkpoints`, TensorBoard logs to `WORK_DIR/logs`.
 
-## Hardware
+## Models
 
-| GPU | VRAM | Batch Size | ~Training Time |
-|-----|------|------------|----------------|
-| A100 80GB | 80GB | 6-8 | ~8 hours |
-| A100 40GB | 40GB | 3-4 | ~12 hours |
-| RTX 4090 | 24GB | 2 | ~20 hours |
-| RTX 3090 | 24GB | 1-2 | ~24 hours |
+This repo currently has two local model paths plus one optional external path:
 
-## Project Structure
+- [`models/simple_occupancy.py`](models/simple_occupancy.py)
+  - Smaller local baseline.
+  - Predicts future occupancy and future poses.
+- [`models/occworld_6dof.py`](models/occworld_6dof.py)
+  - Main local model.
+  - 3D occupancy encoder + pose encoder + temporal model + occupancy decoder.
+  - Supports uncertainty, relocalization, place embeddings, and action-conditioned occupancy generation.
+- External OccWorld import
+  - [`train.py`](train.py) can optionally import an installed OccWorld checkout via `OCCWORLD_PATH`.
 
-```
+The current pose representation in code is 15D:
+
+`xyz + rotation_6d + linear_vel + angular_vel`
+
+Shared rotation helpers live in [`dataset/rotation_utils.py`](dataset/rotation_utils.py).
+
+## Losses And Training Behavior
+
+Occupancy prediction is extremely sparse, so the repo does not rely on plain BCE alone.
+
+- [`losses/occupancy.py`](losses/occupancy.py) combines focal, dice, Lovasz, mean-matching, and recall-oriented terms.
+- [`models/occworld_6dof.py`](models/occworld_6dof.py) defines the multi-head 6DoF loss with additional anti-collapse regularization for poses, uncertainty, relocalization, and embeddings.
+- [`training/trainer.py`](training/trainer.py) contains the actual epoch loop, mixed precision handling, gradient accumulation, debug logging, and skipped-batch logic.
+
+## Datasets
+
+| Dataset | Loader | Domain | Notes |
+|---------|--------|--------|-------|
+| Tokyo PLATEAU + Gazebo | [`dataset/gazebo_occworld_dataset.py`](dataset/gazebo_occworld_dataset.py) | Synthetic | Primary project dataset |
+| UAVScenes | [`dataset/uavscenes_dataset.py`](dataset/uavscenes_dataset.py) | Real aerial | Real 6DoF UAV data |
+| nuScenes | [`dataset/nuscenes_occworld_dataset.py`](dataset/nuscenes_occworld_dataset.py) | Real ground | Ground-vehicle baseline |
+| nuScenes 6DoF | [`dataset/nuscenes_6dof_dataset.py`](dataset/nuscenes_6dof_dataset.py) | Augmented real ground | Ground data with aerial-style augmentation |
+| Mid-Air | [`dataset/midair_dataset.py`](dataset/midair_dataset.py) | Synthetic aerial | Depth-to-occupancy |
+| TartanAir | [`dataset/tartanair_dataset.py`](dataset/tartanair_dataset.py) | Synthetic aerial | Depth-to-occupancy |
+
+All loaders try to return the same training-facing structure so `train.py` can switch datasets with minimal branching.
+
+## Codebase Map
+
+```text
 VeryLargeWeebModel/
-├── train.py                        # Main training script
-├── train_6dof.py                   # 6DoF training variant
-├── config/                         # Training configurations
-│   ├── finetune_tokyo.py           # Tokyo PLATEAU (primary)
-│   ├── finetune_nuscenes.py        # nuScenes baseline
-│   ├── finetune_uavscenes.py       # UAVScenes aerial
-│   └── finetune_6dof.py            # 6DoF pose model
-├── dataset/                        # Dataset loaders
-│   ├── gazebo_occworld_dataset.py  # Tokyo Gazebo loader
-│   ├── uavscenes_dataset.py        # UAVScenes loader
-│   ├── midair_dataset.py           # Mid-Air loader
-│   └── nuscenes_*.py               # nuScenes loaders
-├── models/                         # Model architectures
-│   └── occworld_6dof.py            # 6DoF OccWorld model
-├── scripts/                        # Utilities and CLI
-│   ├── vlwm_cli.py                 # Unified CLI (setup/download/train/deploy)
-│   └── utils/                      # Shared utilities
-├── tests/                          # Test suite
-├── paper/                          # LaTeX paper
-└── docs/                           # Detailed documentation
+├── train.py                 # Main training entry point
+├── scripts/vlwm_cli.py      # Recommended CLI wrapper
+├── TRAINING.md              # Single training run walkthrough
+├── config/                  # Dataset and training configs
+├── dataset/                 # Dataset loaders and pose utilities
+├── models/                  # Local model implementations
+├── losses/                  # Occupancy losses
+├── training/                # Setup, loop, validation, checkpoints
+├── tests/                   # Regression and integration tests
+├── docs/                    # Architecture and deployment notes
+├── examples/                # Focused usage demos
+└── paper/                   # LaTeX paper source
 ```
+
+## What To Read First
+
+1. [`TRAINING.md`](TRAINING.md) for one end-to-end training run.
+2. [`scripts/vlwm_cli.py`](scripts/vlwm_cli.py) for the operational entry point.
+3. [`train.py`](train.py) for the actual control flow.
+4. The dataset loader you care about under [`dataset/`](dataset).
+5. [`models/occworld_6dof.py`](models/occworld_6dof.py) and [`losses/occupancy.py`](losses/occupancy.py).
 
 ## Documentation
 
 | Document | Description |
 |----------|-------------|
-| [docs/TRAINING.md](docs/TRAINING.md) | Complete training guide (commands, configs, troubleshooting) |
-| [docs/vastai_deployment.md](docs/vastai_deployment.md) | Vast.ai cloud deployment |
+| [TRAINING.md](TRAINING.md) | Single training run walkthrough |
+| [docs/architecture_blueprint.md](docs/architecture_blueprint.md) | System architecture and design notes |
+| [docs/vastai_deployment.md](docs/vastai_deployment.md) | Vast.ai deployment |
 | [docs/lambda_cloud_deployment.md](docs/lambda_cloud_deployment.md) | Lambda Cloud deployment |
-| [TRAINING_LOG.md](TRAINING_LOG.md) | Development notes (loss collapse fix, W&B setup) |
+| [docs/optimization_and_debugging.md](docs/optimization_and_debugging.md) | Performance tuning and debugging |
+| [TRAINING_LOG.md](TRAINING_LOG.md) | Development notes and bug log |
 | [ATTRIBUTION.md](ATTRIBUTION.md) | Data licensing and citations |
-| [paper/](paper/) | Academic paper source |
 
-## CLI Tool
+## Repository Boundary
 
-```bash
-python scripts/vlwm_cli.py <command> [options]
+The former knot-search utilities are no longer part of this repo. They live as a sibling project at:
 
-Commands:
-  setup       Environment setup (auto-detects cloud provider)
-  download    Download data and pretrained models
-  train       Run training with GPU auto-detection
-  deploy      Deploy to remote GPU instance
-  sanity      Pre-flight checks (syntax, configs, data)
-  info        Show GPU, data, and environment info
-```
+`/Users/r2q2/Projects/knot_counterexamples`
+
+This repository now focuses on the occupancy world model and training stack.
 
 ## Tests
 

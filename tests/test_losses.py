@@ -165,9 +165,9 @@ class TestOccWorld6DoFLoss(unittest.TestCase):
 
         outputs = {
             'future_occupancy': torch.rand(2, 3, 32, 32, 16),
-            'future_poses': torch.rand(2, 3, 13),
+            'future_poses': torch.rand(2, 3, 15),
             'uncertainty': torch.rand(2, 3, 6) + 0.1,  # Positive values
-            'global_pose': torch.rand(2, 7),
+            'global_pose': torch.rand(2, 9),
             'place_embedding': torch.randn(2, 256),
         }
         outputs['place_embedding'] = torch.nn.functional.normalize(
@@ -176,8 +176,8 @@ class TestOccWorld6DoFLoss(unittest.TestCase):
 
         targets = {
             'future_occupancy': (torch.rand(2, 3, 32, 32, 16) > 0.95).float(),
-            'future_poses': torch.rand(2, 3, 13),
-            'global_pose': torch.rand(2, 7),
+            'future_poses': torch.rand(2, 3, 15),
+            'global_pose': torch.rand(2, 9),
         }
 
         losses = loss_fn(outputs, targets)
@@ -205,12 +205,12 @@ class TestOccWorld6DoFLoss(unittest.TestCase):
 
         outputs = {
             'future_occupancy': torch.rand(2, 3, 32, 32, 16),
-            'future_poses': torch.rand(2, 3, 13),
+            'future_poses': torch.rand(2, 3, 15),
         }
 
         targets = {
             'future_occupancy': (torch.rand(2, 3, 32, 32, 16) > 0.95).float(),
-            'future_poses': torch.rand(2, 3, 13),
+            'future_poses': torch.rand(2, 3, 15),
         }
 
         losses = loss_fn(outputs, targets)
@@ -219,34 +219,37 @@ class TestOccWorld6DoFLoss(unittest.TestCase):
         self.assertIn('occ', losses)
         self.assertIn('pose', losses)
 
-    def test_quaternion_loss(self):
-        """Test quaternion loss handles double-cover properly."""
+    def test_geodesic_rotation_loss(self):
+        """Test geodesic rotation loss gives near-zero for identical rotations."""
         from models.occworld_6dof import OccWorld6DoFLoss
 
-        loss_fn = OccWorld6DoFLoss(occ_weight=0, pose_weight=1.0)
+        # Disable variance penalty so only position + rotation + velocity losses remain
+        loss_fn = OccWorld6DoFLoss(
+            occ_weight=0, pose_weight=1.0,
+            pose_variance_weight=0.0,
+        )
 
-        # Same rotation, different quaternion representation (q and -q)
-        q1 = torch.tensor([[0.0, 0.0, 0.0, 1.0]])  # w=1
-        q2 = torch.tensor([[0.0, 0.0, 0.0, -1.0]])  # w=-1 (same rotation!)
+        # Identity rotation in 6D format: first two columns of I_3x3
+        # [1,0,0, 0,1,0]
+        identity_rot6d = torch.tensor([[1.0, 0.0, 0.0, 0.0, 1.0, 0.0]])
 
-        outputs1 = {
+        # Build 15D poses: pos(3) + rot6d(6) + vel(6) = 15
+        pose = torch.cat([torch.zeros(1, 1, 3), identity_rot6d.unsqueeze(0), torch.zeros(1, 1, 6)], dim=-1)
+
+        outputs = {
             'future_occupancy': torch.zeros(1, 1, 4, 4, 4),
-            'future_poses': torch.cat([torch.zeros(1, 1, 3), q1.unsqueeze(0), torch.zeros(1, 1, 6)], dim=-1),
-        }
-        outputs2 = {
-            'future_occupancy': torch.zeros(1, 1, 4, 4, 4),
-            'future_poses': torch.cat([torch.zeros(1, 1, 3), q2.unsqueeze(0), torch.zeros(1, 1, 6)], dim=-1),
+            'future_poses': pose.clone(),
         }
         targets = {
             'future_occupancy': torch.zeros(1, 1, 4, 4, 4),
-            'future_poses': torch.cat([torch.zeros(1, 1, 3), q1.unsqueeze(0), torch.zeros(1, 1, 6)], dim=-1),
+            'future_poses': pose.clone(),
         }
 
-        # Both should have similar loss since they represent the same rotation
-        loss1 = loss_fn(outputs1, targets)['pose']
-        loss2 = loss_fn(outputs2, targets)['pose']
-
-        self.assertTrue(torch.allclose(loss1, loss2, atol=1e-5))
+        # Identical rotations, positions, and velocities should produce near-zero pose loss.
+        # Note: geodesic_loss uses arccos which has small numerical error (~5e-4) even
+        # for identical rotation matrices, so we use a tolerance of 1e-2.
+        loss = loss_fn(outputs, targets)['pose']
+        self.assertLess(loss.item(), 1e-2)
 
     def test_pose_variance_penalty(self):
         """Test that variance penalty prevents constant pose predictions."""
@@ -260,14 +263,14 @@ class TestOccWorld6DoFLoss(unittest.TestCase):
         )
 
         # Constant pose predictions (collapsed)
-        constant_poses = torch.ones(2, 3, 13) * 0.5
+        constant_poses = torch.ones(2, 3, 15) * 0.5
 
         # Varying pose predictions
-        varying_poses = torch.rand(2, 3, 13)
+        varying_poses = torch.rand(2, 3, 15)
 
         targets = {
             'future_occupancy': torch.zeros(2, 3, 4, 4, 4),
-            'future_poses': torch.rand(2, 3, 13),
+            'future_poses': torch.rand(2, 3, 15),
         }
 
         outputs_constant = {
@@ -308,17 +311,17 @@ class TestOccWorld6DoFLoss(unittest.TestCase):
 
         targets = {
             'future_occupancy': torch.zeros(4, 1, 4, 4, 4),
-            'future_poses': torch.zeros(4, 1, 13),
+            'future_poses': torch.zeros(4, 1, 15),
         }
 
         outputs_collapsed = {
             'future_occupancy': torch.zeros(4, 1, 4, 4, 4),
-            'future_poses': torch.zeros(4, 1, 13),
+            'future_poses': torch.zeros(4, 1, 15),
             'place_embedding': collapsed_emb,
         }
         outputs_diverse = {
             'future_occupancy': torch.zeros(4, 1, 4, 4, 4),
-            'future_poses': torch.zeros(4, 1, 13),
+            'future_poses': torch.zeros(4, 1, 15),
             'place_embedding': diverse_emb,
         }
 
@@ -339,13 +342,13 @@ class TestOccWorld6DoFLoss(unittest.TestCase):
 
         outputs = {
             'future_occupancy': torch.rand(2, 3, 4, 4, 4),
-            'future_poses': torch.rand(2, 3, 13),
+            'future_poses': torch.rand(2, 3, 15),
             'uncertainty': torch.rand(2, 3, 6) + 0.1,
             'place_embedding': torch.nn.functional.normalize(torch.randn(2, 256), dim=-1),
         }
         targets = {
             'future_occupancy': torch.rand(2, 3, 4, 4, 4),
-            'future_poses': torch.rand(2, 3, 13),
+            'future_poses': torch.rand(2, 3, 15),
         }
 
         _ = loss_fn(outputs, targets)
@@ -369,8 +372,10 @@ class TestOccWorld6DoFLoss(unittest.TestCase):
             uncertainty_max=10.0,
         )
 
-        future_poses = torch.zeros(2, 3, 13)
-        future_poses[..., 3] = 1.0  # identity quaternion in [w, x, y, z]
+        future_poses = torch.zeros(2, 3, 15)
+        # Identity rotation in 6D format: [1,0,0, 0,1,0]
+        future_poses[..., 3] = 1.0  # r1x
+        future_poses[..., 7] = 1.0  # r2y
 
         outputs = {
             'future_occupancy': torch.zeros(2, 3, 4, 4, 4),
@@ -430,7 +435,7 @@ class TestLossBackpropagation(unittest.TestCase):
         loss_fn = OccWorld6DoFLoss()
 
         occ = torch.rand(2, 3, 4, 4, 4, requires_grad=True)
-        poses = torch.rand(2, 3, 13, requires_grad=True)
+        poses = torch.rand(2, 3, 15, requires_grad=True)
         uncertainty = torch.rand(2, 3, 6, requires_grad=True) + 0.1
         place_emb = torch.randn(2, 256, requires_grad=True)
         place_emb_norm = torch.nn.functional.normalize(place_emb, dim=-1)
@@ -443,7 +448,7 @@ class TestLossBackpropagation(unittest.TestCase):
         }
         targets = {
             'future_occupancy': torch.rand(2, 3, 4, 4, 4),
-            'future_poses': torch.rand(2, 3, 13),
+            'future_poses': torch.rand(2, 3, 15),
         }
 
         losses = loss_fn(outputs, targets)

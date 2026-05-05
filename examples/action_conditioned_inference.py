@@ -27,14 +27,14 @@ def create_example_trajectory(batch_size: int, num_frames: int) -> torch.Tensor:
         num_frames: Number of future frames
 
     Returns:
-        Trajectory tensor [B, T_f, 13] containing:
+        Trajectory tensor [B, T_f, 15] containing:
             - position (3): x, y, z
-            - orientation (4): quaternion [w, x, y, z]
+            - orientation (6): 6D rotation (first two columns of rotation matrix)
             - linear velocity (3): vx, vy, vz
             - angular velocity (3): wx, wy, wz
     """
     # Example: straight line trajectory with constant velocity
-    trajectory = torch.zeros(batch_size, num_frames, 13)
+    trajectory = torch.zeros(batch_size, num_frames, 15)
 
     for t in range(num_frames):
         # Linear motion along x-axis
@@ -42,16 +42,21 @@ def create_example_trajectory(batch_size: int, num_frames: int) -> torch.Tensor:
         trajectory[:, t, 1] = 0.0      # y position
         trajectory[:, t, 2] = 5.0      # z position (constant altitude)
 
-        # Identity quaternion (no rotation)
-        trajectory[:, t, 3] = 1.0      # qw
-        trajectory[:, t, 4:7] = 0.0    # qx, qy, qz
+        # Identity rotation in 6D representation
+        # First two columns of identity matrix: [1,0,0, 0,1,0]
+        trajectory[:, t, 3] = 1.0      # r11
+        trajectory[:, t, 4] = 0.0      # r21
+        trajectory[:, t, 5] = 0.0      # r31
+        trajectory[:, t, 6] = 0.0      # r12
+        trajectory[:, t, 7] = 1.0      # r22
+        trajectory[:, t, 8] = 0.0      # r32
 
         # Constant velocity
-        trajectory[:, t, 7] = 1.0      # vx
-        trajectory[:, t, 8:10] = 0.0   # vy, vz
+        trajectory[:, t, 9] = 1.0      # vx
+        trajectory[:, t, 10:12] = 0.0  # vy, vz
 
         # No angular velocity
-        trajectory[:, t, 10:13] = 0.0  # wx, wy, wz
+        trajectory[:, t, 12:15] = 0.0  # wx, wy, wz
 
     return trajectory
 
@@ -78,7 +83,7 @@ def main():
     # Create dummy inputs
     B = 2
     history_occupancy = torch.rand(B, config.history_frames, *config.grid_size)
-    history_poses = torch.rand(B, config.history_frames, 13)
+    history_poses = torch.rand(B, config.history_frames, 15)
 
     # Scenario 1: Standard prediction (let model predict trajectory)
     print("Scenario 1: Standard prediction")

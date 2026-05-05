@@ -34,8 +34,8 @@ def example_basic_transforms():
     sample = {
         'history_occupancy': torch.rand(4, 200, 200, 121) > 0.5,  # Binary occupancy
         'future_occupancy': torch.rand(6, 200, 200, 121) > 0.5,
-        'history_poses': torch.rand(4, 13),
-        'future_poses': torch.rand(6, 13),
+        'history_poses': torch.rand(4, 15),
+        'future_poses': torch.rand(6, 15),
         'agent_type': torch.tensor(1),
         'scene': 'test_scene',
     }
@@ -72,8 +72,8 @@ def example_composed_transforms():
     sample = {
         'history_occupancy': torch.rand(4, 200, 200, 121) > 0.5,
         'future_occupancy': torch.rand(6, 200, 200, 121) > 0.5,
-        'history_poses': torch.rand(4, 13),
-        'future_poses': torch.rand(6, 13),
+        'history_poses': torch.rand(4, 15),
+        'future_poses': torch.rand(6, 15),
         'agent_type': torch.tensor(1),
         'scene': 'test_scene',
     }
@@ -110,8 +110,8 @@ def example_custom_transforms():
     sample = {
         'history_occupancy': torch.rand(4, 200, 200, 121) > 0.5,
         'future_occupancy': torch.rand(6, 200, 200, 121) > 0.5,
-        'history_poses': torch.rand(4, 13),
-        'future_poses': torch.rand(6, 13),
+        'history_poses': torch.rand(4, 15),
+        'future_poses': torch.rand(6, 15),
         'agent_type': torch.tensor(1),
     }
     sample['history_occupancy'] = sample['history_occupancy'].float()

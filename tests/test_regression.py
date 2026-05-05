@@ -46,39 +46,44 @@ class TestFuturePoseRNNEdgeCases(unittest.TestCase):
 
     def setUp(self):
         from models.occworld_6dof import FuturePoseRNN
-        self.rnn = FuturePoseRNN(pose_dim=13, hidden_dim=128, context_dim=64)
+        self.rnn = FuturePoseRNN(pose_dim=15, hidden_dim=128, context_dim=64)
 
     def test_num_future_zero(self):
         """Regression: FuturePoseRNN should handle num_future=0 without error."""
-        last_pose = torch.randn(2, 13)
+        last_pose = torch.randn(2, 15)
         context = torch.randn(2, 64)
-        
+
         # This should return empty tensor, not crash
         future_poses = self.rnn(last_pose, context, num_future=0)
-        
-        self.assertEqual(future_poses.shape, (2, 0, 13))
+
+        self.assertEqual(future_poses.shape, (2, 0, 15))
         self.assertEqual(future_poses.numel(), 0)
 
-    def test_quaternion_normalization_preserves_unit_length(self):
-        """Regression: Quaternion should remain unit-length after residual updates."""
-        last_pose = torch.randn(1, 13)
-        # Set initial quaternion to non-unit length
-        last_pose[:, 3:7] = torch.tensor([[2.0, 0.0, 0.0, 0.0]])
+    def test_rotation_6d_valid_after_residual_updates(self):
+        """Regression: 6D rotation should produce valid rotation matrices after updates."""
+        from dataset.rotation_utils import rotation_6d_to_matrix
+        last_pose = torch.randn(1, 15)
+        # Set initial rotation to identity in 6D: [1,0,0, 0,1,0]
+        last_pose[:, 3:9] = torch.tensor([[1.0, 0.0, 0.0, 0.0, 1.0, 0.0]])
         context = torch.randn(1, 64)
-        
+
         future_poses = self.rnn(last_pose, context, num_future=3)
-        
-        # Check all predicted quaternions are unit length
+
+        # Check all predicted rotations produce valid rotation matrices (det ~= +1)
         for t in range(3):
-            quat = future_poses[:, t, 3:7]
-            quat_norm = torch.norm(quat, dim=-1)
-            self.assertTrue(torch.allclose(quat_norm, torch.ones(1), atol=1e-5))
+            rot6d = future_poses[:, t, 3:9]
+            rot_mat = rotation_6d_to_matrix(rot6d)  # [1, 3, 3]
+            det = torch.det(rot_mat)
+            self.assertTrue(torch.allclose(det, torch.ones(1), atol=1e-4),
+                            f"Rotation matrix determinant at t={t}: {det.item()}")
 
     def test_numerical_stability_with_extreme_inputs(self):
         """Test numerical stability with extreme pose values."""
         # Very large position values
-        last_pose = torch.zeros(1, 13)
+        last_pose = torch.zeros(1, 15)
         last_pose[:, :3] = torch.tensor([[1e6, 1e6, 1e6]])  # Large positions
+        # Set valid 6D rotation (identity)
+        last_pose[:, 3:9] = torch.tensor([[1.0, 0.0, 0.0, 0.0, 1.0, 0.0]])
         context = torch.randn(1, 64)
         
         future_poses = self.rnn(last_pose, context, num_future=2)
@@ -104,19 +109,19 @@ class TestTripletLossEdgeCases(unittest.TestCase):
         """Regression: Triplet loss should return 0 for B=1."""
         embeddings = torch.randn(1, 256)
         embeddings = torch.nn.functional.normalize(embeddings, dim=-1)
-        
+
         outputs = {
             'future_occupancy': torch.zeros(1, 1, 4, 4, 4),
-            'future_poses': torch.zeros(1, 1, 13),
+            'future_poses': torch.zeros(1, 1, 15),
             'place_embedding': embeddings,
         }
         targets = {
             'future_occupancy': torch.zeros(1, 1, 4, 4, 4),
-            'future_poses': torch.zeros(1, 1, 13),
+            'future_poses': torch.zeros(1, 1, 15),
         }
-        
+
         losses = self.loss_fn(outputs, targets)
-        
+
         # Should not crash, place loss should be finite
         self.assertIn('place', losses)
         self.assertTrue(torch.isfinite(losses['place']))
@@ -125,19 +130,19 @@ class TestTripletLossEdgeCases(unittest.TestCase):
         """Regression: Triplet loss should return 0 for B=2 (not enough for triplets)."""
         embeddings = torch.randn(2, 256)
         embeddings = torch.nn.functional.normalize(embeddings, dim=-1)
-        
+
         outputs = {
             'future_occupancy': torch.zeros(2, 1, 4, 4, 4),
-            'future_poses': torch.zeros(2, 1, 13),
+            'future_poses': torch.zeros(2, 1, 15),
             'place_embedding': embeddings,
         }
         targets = {
             'future_occupancy': torch.zeros(2, 1, 4, 4, 4),
-            'future_poses': torch.zeros(2, 1, 13),
+            'future_poses': torch.zeros(2, 1, 15),
         }
-        
+
         losses = self.loss_fn(outputs, targets)
-        
+
         # Should handle gracefully
         self.assertIn('place', losses)
         self.assertTrue(torch.isfinite(losses['place']))
@@ -146,19 +151,19 @@ class TestTripletLossEdgeCases(unittest.TestCase):
         """Regression: Triplet loss with B=3 should work but may have limited triplets."""
         embeddings = torch.randn(3, 256)
         embeddings = torch.nn.functional.normalize(embeddings, dim=-1)
-        
+
         outputs = {
             'future_occupancy': torch.zeros(3, 1, 4, 4, 4),
-            'future_poses': torch.zeros(3, 1, 13),
+            'future_poses': torch.zeros(3, 1, 15),
             'place_embedding': embeddings,
         }
         targets = {
             'future_occupancy': torch.zeros(3, 1, 4, 4, 4),
-            'future_poses': torch.zeros(3, 1, 13),
+            'future_poses': torch.zeros(3, 1, 15),
         }
-        
+
         losses = self.loss_fn(outputs, targets)
-        
+
         # Should handle gracefully (returns 0 for B < 4)
         self.assertIn('place', losses)
         self.assertTrue(torch.isfinite(losses['place']))
@@ -167,19 +172,19 @@ class TestTripletLossEdgeCases(unittest.TestCase):
         """Triplet loss should work properly with B=4."""
         embeddings = torch.randn(4, 256)
         embeddings = torch.nn.functional.normalize(embeddings, dim=-1)
-        
+
         outputs = {
             'future_occupancy': torch.zeros(4, 1, 4, 4, 4),
-            'future_poses': torch.zeros(4, 1, 13),
+            'future_poses': torch.zeros(4, 1, 15),
             'place_embedding': embeddings,
         }
         targets = {
             'future_occupancy': torch.zeros(4, 1, 4, 4, 4),
-            'future_poses': torch.zeros(4, 1, 13),
+            'future_poses': torch.zeros(4, 1, 15),
         }
-        
+
         losses = self.loss_fn(outputs, targets)
-        
+
         # Should compute actual triplet loss
         self.assertIn('place', losses)
         self.assertTrue(torch.isfinite(losses['place']))
@@ -202,17 +207,17 @@ class TestPoseVarianceLossEdgeCases(unittest.TestCase):
     def test_std_unbiased_false_with_constant_predictions(self):
         """Regression: std(unbiased=False) should detect constant predictions."""
         # All predictions are identical (zero variance)
-        constant_poses = torch.ones(2, 3, 13) * 0.5
-        # Set valid quaternions
-        constant_poses[:, :, 3:7] = torch.tensor([1.0, 0.0, 0.0, 0.0])
-        
+        constant_poses = torch.ones(2, 3, 15) * 0.5
+        # Set valid 6D rotation (identity)
+        constant_poses[:, :, 3:9] = torch.tensor([1.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+
         outputs = {
             'future_occupancy': torch.zeros(2, 3, 4, 4, 4),
             'future_poses': constant_poses,
         }
         targets = {
             'future_occupancy': torch.zeros(2, 3, 4, 4, 4),
-            'future_poses': torch.rand(2, 3, 13),
+            'future_poses': torch.rand(2, 3, 15),
         }
         
         losses = self.loss_fn(outputs, targets)
@@ -228,20 +233,20 @@ class TestPoseVarianceLossEdgeCases(unittest.TestCase):
     def test_std_unbiased_false_with_two_samples(self):
         """Test std computation works with just 2 samples (unbiased=False allows this)."""
         # Create poses with some variance
-        poses = torch.zeros(2, 2, 13)
+        poses = torch.zeros(2, 2, 15)
         poses[0, 0, :3] = torch.tensor([0.0, 0.0, 0.0])
         poses[0, 1, :3] = torch.tensor([1.0, 1.0, 1.0])
         poses[1, 0, :3] = torch.tensor([0.0, 0.0, 0.0])
         poses[1, 1, :3] = torch.tensor([1.0, 1.0, 1.0])
-        poses[:, :, 3:7] = torch.tensor([1.0, 0.0, 0.0, 0.0])
-        
+        poses[:, :, 3:9] = torch.tensor([1.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+
         outputs = {
             'future_occupancy': torch.zeros(2, 2, 4, 4, 4),
             'future_poses': poses,
         }
         targets = {
             'future_occupancy': torch.zeros(2, 2, 4, 4, 4),
-            'future_poses': torch.rand(2, 2, 13),
+            'future_poses': torch.rand(2, 2, 15),
         }
         
         losses = self.loss_fn(outputs, targets)
@@ -446,20 +451,21 @@ class TestUAVScenesEdgeCases(unittest.TestCase):
     def test_velocity_computation_no_mutation(self):
         """Regression: velocity computation should not mutate input pose."""
         from dataset.uavscenes_dataset import UAVScenesConfig
-        
-        pose_curr = np.array([1.0, 2.0, 3.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
-        pose_prev = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
-        
+
+        # 15D pose: position(3) + rotation_6d(6) + linear_vel(3) + angular_vel(3)
+        pose_curr = np.array([1.0, 2.0, 3.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        pose_prev = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
+
         pose_curr_copy = pose_curr.copy()
-        
+
         # Simulate velocity computation
         dt = 0.1
         lin_vel = (pose_curr[:3] - pose_prev[:3]) / dt
-        
+
         result = pose_curr.copy()  # The fix: use .copy()
-        result[7:10] = lin_vel
-        result[10:13] = np.zeros(3)
-        
+        result[9:12] = lin_vel
+        result[12:15] = np.zeros(3)
+
         # Original pose should be unchanged
         np.testing.assert_array_equal(pose_curr, pose_curr_copy)
 
@@ -625,24 +631,24 @@ class TestEmptyInputHandling(unittest.TestCase):
     def test_single_element_batch_collate(self):
         """Test collate function with single-element batch."""
         from dataset.uavscenes_dataset import collate_fn
-        
+
         batch = [{
             'history_occupancy': torch.rand(4, 32, 32, 16),
             'future_occupancy': torch.rand(6, 32, 32, 16),
-            'history_poses': torch.rand(4, 13),
-            'future_poses': torch.rand(6, 13),
+            'history_poses': torch.rand(4, 15),
+            'future_poses': torch.rand(6, 15),
             'agent_type': torch.tensor(1),
             'scene': 'AMtown',
             'scene_folder': 'interval1_AMtown01',
         }]
-        
+
         collated = collate_fn(batch)
-        
+
         # Should work and add batch dimension
         self.assertEqual(collated['history_occupancy'].shape, (1, 4, 32, 32, 16))
         self.assertEqual(collated['future_occupancy'].shape, (1, 6, 32, 32, 16))
-        self.assertEqual(collated['history_poses'].shape, (1, 4, 13))
-        self.assertEqual(collated['future_poses'].shape, (1, 6, 13))
+        self.assertEqual(collated['history_poses'].shape, (1, 4, 15))
+        self.assertEqual(collated['future_poses'].shape, (1, 6, 15))
 
 
 # =============================================================================
@@ -697,12 +703,12 @@ class TestNaNPropagation(unittest.TestCase):
         # Create very small uncertainty values
         outputs = {
             'future_occupancy': torch.zeros(2, 3, 4, 4, 4),
-            'future_poses': torch.rand(2, 3, 13),
+            'future_poses': torch.rand(2, 3, 15),
             'uncertainty': torch.ones(2, 3, 6) * 1e-10,  # Tiny values
         }
         targets = {
             'future_occupancy': torch.zeros(2, 3, 4, 4, 4),
-            'future_poses': torch.rand(2, 3, 13),
+            'future_poses': torch.rand(2, 3, 15),
         }
         
         losses = loss_fn(outputs, targets)
@@ -723,7 +729,7 @@ class TestModelEdgeCaseIntegration(unittest.TestCase):
     def test_model_with_extreme_grid_size(self):
         """Test model handles very small grid sizes."""
         from models.occworld_6dof import OccWorld6DoF, OccWorld6DoFConfig
-        
+
         # Very small grid
         config = OccWorld6DoFConfig(
             grid_size=(8, 8, 4),
@@ -732,22 +738,22 @@ class TestModelEdgeCaseIntegration(unittest.TestCase):
             latent_dim=32,
             encoder_channels=(16, 32),
         )
-        
+
         model = OccWorld6DoF(config)
-        
+
         history_occ = torch.rand(1, 2, 8, 8, 4)
-        history_poses = torch.rand(1, 2, 13)
-        
+        history_poses = torch.rand(1, 2, 15)
+
         # Should not crash
         outputs = model(history_occ, history_poses)
-        
+
         self.assertEqual(outputs['future_occupancy'].shape, (1, 2, 8, 8, 4))
-        self.assertEqual(outputs['future_poses'].shape, (1, 2, 13))
+        self.assertEqual(outputs['future_poses'].shape, (1, 2, 15))
 
     def test_model_gradient_flow_with_zeros(self):
         """Test gradient flow when inputs are all zeros."""
         from models.occworld_6dof import OccWorld6DoF, OccWorld6DoFConfig
-        
+
         config = OccWorld6DoFConfig(
             grid_size=(16, 16, 8),
             history_frames=2,
@@ -755,19 +761,19 @@ class TestModelEdgeCaseIntegration(unittest.TestCase):
             latent_dim=32,
             encoder_channels=(16, 32),
         )
-        
+
         model = OccWorld6DoF(config)
-        
+
         # All zeros
         history_occ = torch.zeros(1, 2, 16, 16, 8, requires_grad=True)
-        history_poses = torch.zeros(1, 2, 13, requires_grad=True)
-        
+        history_poses = torch.zeros(1, 2, 15, requires_grad=True)
+
         outputs = model(history_occ, history_poses)
-        
+
         # Compute dummy loss
         loss = outputs['future_occupancy'].sum() + outputs['future_poses'].sum()
         loss.backward()
-        
+
         # Gradients should exist and be finite
         self.assertIsNotNone(history_occ.grad)
         self.assertIsNotNone(history_poses.grad)
@@ -846,85 +852,6 @@ class TestTripletLossSelfSupervised(unittest.TestCase):
         self.assertFalse(torch.isnan(embeddings.grad).any())
 
 
-class TestSafeQuaternionNormalize(unittest.TestCase):
-    """Regression: quaternion normalization must handle zero vectors."""
-
-    def test_zero_quaternion_returns_identity(self):
-        """Zero quaternion should map to identity [1,0,0,0], not NaN."""
-        from models.occworld_6dof import safe_quat_normalize
-
-        q = torch.zeros(1, 4)
-        result = safe_quat_normalize(q)
-        expected = torch.tensor([[1.0, 0.0, 0.0, 0.0]])
-        self.assertTrue(torch.allclose(result, expected))
-        self.assertFalse(torch.isnan(result).any())
-
-    def test_normal_quaternion_normalized(self):
-        """Non-zero quaternion should be unit-normalized."""
-        from models.occworld_6dof import safe_quat_normalize
-
-        q = torch.tensor([[2.0, 0.0, 0.0, 0.0]])
-        result = safe_quat_normalize(q)
-        self.assertAlmostEqual(result.norm().item(), 1.0, places=5)
-        self.assertTrue(torch.allclose(result, torch.tensor([[1.0, 0.0, 0.0, 0.0]]), atol=1e-5))
-
-    def test_batch_with_mixed_zero_and_nonzero(self):
-        """Batch with some zero and some non-zero quaternions."""
-        from models.occworld_6dof import safe_quat_normalize
-
-        q = torch.tensor([
-            [0.0, 0.0, 0.0, 0.0],  # zero -> identity
-            [0.0, 3.0, 0.0, 0.0],  # non-zero -> normalized
-            [0.0, 0.0, 0.0, 0.0],  # zero -> identity
-        ])
-        result = safe_quat_normalize(q)
-        self.assertFalse(torch.isnan(result).any())
-        # First and third should be identity
-        self.assertTrue(torch.allclose(result[0], torch.tensor([1.0, 0.0, 0.0, 0.0])))
-        self.assertTrue(torch.allclose(result[2], torch.tensor([1.0, 0.0, 0.0, 0.0])))
-        # Second should be [0, 1, 0, 0]
-        self.assertAlmostEqual(result[1].norm().item(), 1.0, places=5)
-
-    def test_gradient_through_zero_quaternion(self):
-        """Gradients must be finite even when input quaternion is zero."""
-        from models.occworld_6dof import safe_quat_normalize
-
-        q = torch.zeros(2, 4, requires_grad=True)
-        result = safe_quat_normalize(q)
-        result.sum().backward()
-        self.assertIsNotNone(q.grad)
-        self.assertFalse(torch.isnan(q.grad).any())
-
-    def test_zero_input_full_model_no_nan(self):
-        """Full model with zero inputs should not produce NaN (was flaky)."""
-        from models.occworld_6dof import OccWorld6DoF, OccWorld6DoFConfig
-
-        config = OccWorld6DoFConfig(
-            grid_size=(16, 16, 8),
-            history_frames=2,
-            future_frames=2,
-            latent_dim=32,
-            encoder_channels=(16, 32),
-        )
-
-        model = OccWorld6DoF(config)
-        history_occ = torch.zeros(1, 2, 16, 16, 8, requires_grad=True)
-        history_poses = torch.zeros(1, 2, 13, requires_grad=True)
-
-        # Run multiple times to catch intermittent failures
-        for _ in range(5):
-            outputs = model(history_occ, history_poses)
-            loss = outputs['future_occupancy'].sum() + outputs['future_poses'].sum()
-            loss.backward()
-
-            self.assertFalse(torch.isnan(outputs['future_occupancy']).any(),
-                             "NaN in future_occupancy")
-            self.assertFalse(torch.isnan(outputs['future_poses']).any(),
-                             "NaN in future_poses")
-            self.assertFalse(torch.isnan(history_poses.grad).any(),
-                             "NaN in history_poses gradient")
-
-
 class TestConfigKnobPassthrough(unittest.TestCase):
     """Regression: 6DoF config loss/model knobs must be read from config."""
 
@@ -973,7 +900,7 @@ class TestConfigKnobPassthrough(unittest.TestCase):
 
         config = OccWorld6DoFConfig(
             grid_size=(200, 200, 121),
-            pose_dim=model_cfg.get('pose_dim', 13),
+            pose_dim=model_cfg.get('pose_dim', 15),
             encoder_channels=model_cfg.get('encoder_channels', (64, 128, 256)),
             dropout=model_cfg.get('dropout', 0.1),
             place_embedding_dim=model_cfg.get('place_embedding_dim', 256),
@@ -1067,9 +994,9 @@ class TestUncertaintyNLLFormula(unittest.TestCase):
         # Create mock outputs with uncertainty
         B, T = 2, 3
         pred_occ = torch.randn(B, T, 8, 8, 4, requires_grad=True)
-        pred_poses = torch.randn(B, T, 13, requires_grad=True)
+        pred_poses = torch.randn(B, T, 15, requires_grad=True)
         # Raw logits (before sigmoid bounding in loss)
-        uncertainty = torch.randn(B, T, 13, requires_grad=True)
+        uncertainty = torch.randn(B, T, 15, requires_grad=True)
 
         outputs = {
             'future_occupancy': pred_occ,
@@ -1078,7 +1005,7 @@ class TestUncertaintyNLLFormula(unittest.TestCase):
         }
         targets = {
             'future_occupancy': torch.zeros(B, T, 8, 8, 4),
-            'future_poses': torch.randn(B, T, 13),
+            'future_poses': torch.randn(B, T, 15),
         }
 
         losses = loss_fn(outputs, targets)
@@ -1423,19 +1350,21 @@ class TestVelocityDtComputation(unittest.TestCase):
     def test_velocity_uses_correct_dt(self):
         """Velocity = delta_pos / dt with correct dt, not hardcoded 0.1."""
         ds = self._make_dataset(base_frame_interval=0.1, interval=5, frame_skip=1)
-        # Position delta = 5m over dt = 0.5s → velocity = 10 m/s
-        pose_curr = np.array([5, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
-        pose_prev = np.array([0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+        # 15D pose: position(3) + rotation_6d(6) + linear_vel(3) + angular_vel(3)
+        # Identity rotation in 6D: [1,0,0, 0,1,0]
+        pose_curr = np.array([5, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+        pose_prev = np.array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
 
         frame_dt = 0.5  # base * interval * skip = 0.1 * 5 * 1
         result = ds._compute_velocity(pose_curr, pose_prev, dt=frame_dt)
-        self.assertAlmostEqual(result[7], 10.0, places=1)  # 5m / 0.5s
+        self.assertAlmostEqual(result[9], 10.0, places=1)  # 5m / 0.5s (linear vel at index 9)
 
     def test_old_hardcoded_dt_would_be_wrong(self):
         """With hardcoded dt=0.1, same scenario gives 50 m/s (5x too large)."""
         ds = self._make_dataset()
-        pose_curr = np.array([5, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
-        pose_prev = np.array([0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+        # 15D pose with identity rotation in 6D
+        pose_curr = np.array([5, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+        pose_prev = np.array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
 
         # Wrong dt=0.1 would give 50 m/s (clamped to 20)
         wrong_result = ds._compute_velocity(pose_curr, pose_prev, dt=0.1)
@@ -1443,8 +1372,9 @@ class TestVelocityDtComputation(unittest.TestCase):
         correct_result = ds._compute_velocity(pose_curr, pose_prev, dt=0.5)
 
         # Correct velocity should be 10.0, not 20.0 (clamped from 50)
-        self.assertAlmostEqual(correct_result[7], 10.0, places=1)
-        self.assertAlmostEqual(wrong_result[7], 20.0, places=1)  # clamped
+        # Linear velocity at index 9 (was 7 in 13D format)
+        self.assertAlmostEqual(correct_result[9], 10.0, places=1)
+        self.assertAlmostEqual(wrong_result[9], 20.0, places=1)  # clamped
 
 
 class TestGetitemRetryLoop(unittest.TestCase):
@@ -1480,7 +1410,8 @@ class TestGetitemRetryLoop(unittest.TestCase):
             })
         ds.samples = samples
 
-        good_pose = np.array([1, 2, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+        # 15D pose: position(3) + rotation_6d(6) + linear_vel(3) + angular_vel(3)
+        good_pose = np.array([1, 2, 3, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
 
         def mock_load_pose(scene_folder, frame_idx, frame_filename=''):
             # Bad indices return None
@@ -1554,7 +1485,8 @@ class TestGetitemLidarErrorSkip(unittest.TestCase):
         )
         ds.transform = None
 
-        good_pose = np.array([1, 2, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+        # 15D pose: position(3) + rotation_6d(6) + linear_vel(3) + angular_vel(3)
+        good_pose = np.array([1, 2, 3, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
         ds.samples = [
             {
                 'scene': 'test', 'scene_folder': 'test',
@@ -1608,8 +1540,8 @@ class TestCollateFnMetadata(unittest.TestCase):
             {
                 'history_occupancy': torch.rand(4, 8, 8, 4),
                 'future_occupancy': torch.rand(6, 8, 8, 4),
-                'history_poses': torch.rand(4, 13),
-                'future_poses': torch.rand(6, 13),
+                'history_poses': torch.rand(4, 15),
+                'future_poses': torch.rand(6, 15),
                 'agent_type': torch.tensor(1),
                 'scene': 'AMtown',
                 'scene_folder': 'interval5_AMtown01',
@@ -1618,8 +1550,8 @@ class TestCollateFnMetadata(unittest.TestCase):
             {
                 'history_occupancy': torch.rand(4, 8, 8, 4),
                 'future_occupancy': torch.rand(6, 8, 8, 4),
-                'history_poses': torch.rand(4, 13),
-                'future_poses': torch.rand(6, 13),
+                'history_poses': torch.rand(4, 15),
+                'future_poses': torch.rand(6, 15),
                 'agent_type': torch.tensor(1),
                 'scene': 'HKisland',
                 'scene_folder': 'interval5_HKisland02',
@@ -1645,8 +1577,8 @@ class TestCollateFnMetadata(unittest.TestCase):
             {
                 'history_occupancy': torch.rand(2, 4, 4, 4),
                 'future_occupancy': torch.rand(2, 4, 4, 4),
-                'history_poses': torch.rand(2, 13),
-                'future_poses': torch.rand(2, 13),
+                'history_poses': torch.rand(2, 15),
+                'future_poses': torch.rand(2, 15),
                 'agent_type': torch.tensor(1),
             },
         ]
@@ -1664,8 +1596,8 @@ class TestCollateFnMetadata(unittest.TestCase):
             {
                 'history_occupancy': torch.rand(4, 8, 8, 4),
                 'future_occupancy': torch.rand(6, 8, 8, 4),
-                'history_poses': torch.rand(4, 13),
-                'future_poses': torch.rand(6, 13),
+                'history_poses': torch.rand(4, 15),
+                'future_poses': torch.rand(6, 15),
                 'agent_type': torch.tensor(1),
                 'scene': 'AMtown',
                 'domain_tag': 'real',
@@ -1818,10 +1750,11 @@ class TestNormalizePoseEndToEnd(unittest.TestCase):
             ],
         }]
 
+        # 15D pose: position(3) + rotation_6d(6) + linear_vel(3) + angular_vel(3)
         poses = {
-            0: np.array([100, 200, 300, 1, 0, 0, 0, 5, 5, 5, 0, 0, 0], dtype=np.float32),
-            1: np.array([101, 201, 301, 1, 0, 0, 0, 5, 5, 5, 0, 0, 0], dtype=np.float32),
-            2: np.array([102, 202, 302, 1, 0, 0, 0, 5, 5, 5, 0, 0, 0], dtype=np.float32),
+            0: np.array([100, 200, 300, 1, 0, 0, 0, 1, 0, 5, 5, 5, 0, 0, 0], dtype=np.float32),
+            1: np.array([101, 201, 301, 1, 0, 0, 0, 1, 0, 5, 5, 5, 0, 0, 0], dtype=np.float32),
+            2: np.array([102, 202, 302, 1, 0, 0, 0, 1, 0, 5, 5, 5, 0, 0, 0], dtype=np.float32),
         }
 
         ds._load_pose = lambda sf, fi, fn='': poses[fi].copy()
@@ -1840,9 +1773,10 @@ class TestNormalizePoseEndToEnd(unittest.TestCase):
         # Future should be relative
         np.testing.assert_allclose(sample['future_poses'][0, :3].numpy(), [2, 2, 2], atol=1e-6)
 
-    def test_quaternions_unchanged_by_normalization(self):
-        """Quaternions should NOT be affected by position normalization."""
+    def test_rotation_6d_unchanged_by_normalization(self):
+        """6D rotation should NOT be affected by position normalization."""
         from dataset.uavscenes_dataset import UAVScenesDataset, UAVScenesConfig
+        from dataset.rotation_utils import quat_wxyz_to_rotation_6d_np
         from pathlib import Path
 
         ds = UAVScenesDataset.__new__(UAVScenesDataset)
@@ -1863,10 +1797,12 @@ class TestNormalizePoseEndToEnd(unittest.TestCase):
             ],
         }]
 
-        # Non-trivial quaternion (45° around Z)
-        quat = np.array([0.924, 0, 0, 0.383], dtype=np.float32)
+        # Non-trivial rotation (45 deg around Z), converted to 6D
+        quat_wxyz = np.array([0.924, 0, 0, 0.383], dtype=np.float32)
+        rot6d = quat_wxyz_to_rotation_6d_np(quat_wxyz)
+        # 15D pose: position(3) + rotation_6d(6) + linear_vel(3) + angular_vel(3)
         poses = {
-            i: np.array([100 + i, 200, 300, *quat, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+            i: np.array([100 + i, 200, 300, *rot6d, 0, 0, 0, 0, 0, 0], dtype=np.float32)
             for i in range(3)
         }
 
@@ -1879,15 +1815,15 @@ class TestNormalizePoseEndToEnd(unittest.TestCase):
 
         sample = ds[0]
 
-        # Quaternion should be unchanged
+        # 6D rotation (indices 3:9) should be unchanged by position normalization
         for t in range(2):
             np.testing.assert_allclose(
-                sample['history_poses'][t, 3:7].numpy(), quat, atol=1e-5,
-                err_msg=f"History frame {t} quaternion changed by normalization"
+                sample['history_poses'][t, 3:9].numpy(), rot6d, atol=1e-5,
+                err_msg=f"History frame {t} rotation changed by normalization"
             )
         np.testing.assert_allclose(
-            sample['future_poses'][0, 3:7].numpy(), quat, atol=1e-5,
-            err_msg="Future frame quaternion changed by normalization"
+            sample['future_poses'][0, 3:9].numpy(), rot6d, atol=1e-5,
+            err_msg="Future frame rotation changed by normalization"
         )
 
     def test_velocities_unchanged_by_normalization(self):
@@ -1914,8 +1850,9 @@ class TestNormalizePoseEndToEnd(unittest.TestCase):
         }]
 
         vel = np.array([5.0, 3.0, 1.0, 0.1, 0.2, 0.3], dtype=np.float32)
+        # 15D pose: position(3) + rotation_6d(6) + linear_vel(3) + angular_vel(3)
         poses = {
-            i: np.array([100 + i, 200, 300, 1, 0, 0, 0, *vel], dtype=np.float32)
+            i: np.array([100 + i, 200, 300, 1, 0, 0, 0, 1, 0, *vel], dtype=np.float32)
             for i in range(3)
         }
 
@@ -1928,9 +1865,9 @@ class TestNormalizePoseEndToEnd(unittest.TestCase):
 
         sample = ds[0]
 
-        # Velocities (indices 7-12) should be unchanged
+        # Velocities (indices 9:15) should be unchanged
         np.testing.assert_allclose(
-            sample['history_poses'][0, 7:13].numpy(), vel, atol=1e-5
+            sample['history_poses'][0, 9:15].numpy(), vel, atol=1e-5
         )
 
 
@@ -1946,6 +1883,265 @@ class TestComputeVelocityNoDefaultDt(unittest.TestCase):
         dt_param = sig.parameters['dt']
         self.assertEqual(dt_param.default, inspect.Parameter.empty,
                          "dt should not have a default value — it must be explicitly passed")
+
+
+# =============================================================================
+# UAVScenes _load_pose_from_txt / _load_pose_from_sampleinfos return None
+# =============================================================================
+
+
+class TestLoadPoseReturnsNone(unittest.TestCase):
+    """Regression: _load_pose_from_txt and _load_pose_from_sampleinfos must
+    return None (not a zero pose) when frame is not found, so that the
+    retry loop in __getitem__ properly skips bad samples."""
+
+    def _make_dataset(self):
+        """Create a minimal UAVScenesDataset for testing."""
+        from dataset.uavscenes_dataset import UAVScenesDataset, UAVScenesConfig
+        config = UAVScenesConfig(
+            point_cloud_range=(-40, -40, -10, 40, 40, 50),
+            voxel_size=(0.4, 0.4, 0.5),
+        )
+        ds = UAVScenesDataset.__new__(UAVScenesDataset)
+        ds.config = config
+        return ds
+
+    def test_load_pose_from_txt_missing_frame_returns_none(self):
+        """When frame_id is not found in poses.txt, should return None."""
+        ds = self._make_dataset()
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as f:
+            # Write a pose for frame 100, but we'll request frame 999
+            f.write("100 1.0 2.0 3.0 0.0 0.0 0.0 1.0\n")
+            f.flush()
+            from pathlib import Path
+            result = ds._load_pose_from_txt(Path(f.name), frame_id=999)
+        os.unlink(f.name)
+        self.assertIsNone(result, "_load_pose_from_txt should return None for missing frame, not a zero pose")
+
+    def test_load_pose_from_txt_found_frame_returns_array(self):
+        """When frame_id IS found, should return a proper numpy array (15D with 6D rotation)."""
+        ds = self._make_dataset()
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as f:
+            f.write("42 1.0 2.0 3.0 0.1 0.2 0.3 0.9\n")
+            f.flush()
+            from pathlib import Path
+            result = ds._load_pose_from_txt(Path(f.name), frame_id=42)
+        os.unlink(f.name)
+        self.assertIsNotNone(result)
+        self.assertEqual(result.shape, (15,))
+        # Check position
+        np.testing.assert_allclose(result[:3], [1.0, 2.0, 3.0])
+
+    def test_load_pose_from_sampleinfos_missing_run_returns_none(self):
+        """When run is not in sampleinfos JSON, should return None."""
+        import json
+        ds = self._make_dataset()
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
+            json.dump({"other_run": {}}, f)
+            f.flush()
+            from pathlib import Path
+            result = ds._load_pose_from_sampleinfos(Path(f.name), run="missing_run", frame_id=0)
+        os.unlink(f.name)
+        self.assertIsNone(result, "_load_pose_from_sampleinfos should return None for missing run")
+
+    def test_load_pose_from_sampleinfos_missing_frame_returns_none(self):
+        """When frame is not in the run, should return None."""
+        import json
+        ds = self._make_dataset()
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
+            json.dump({"my_run": {"100": {"position": [1, 2, 3], "orientation": [0, 0, 0, 1]}}}, f)
+            f.flush()
+            from pathlib import Path
+            result = ds._load_pose_from_sampleinfos(Path(f.name), run="my_run", frame_id=999)
+        os.unlink(f.name)
+        self.assertIsNone(result, "_load_pose_from_sampleinfos should return None for missing frame")
+
+
+# =============================================================================
+# RandomFlip3D double-negation fix
+# =============================================================================
+
+
+class TestRandomFlip3DDoubleNegation(unittest.TestCase):
+    """Regression: RandomFlip3D for 15D poses with 6D rotation.
+
+    The transform uses matrix multiplication (flip_mat @ rot_mat) for rotation,
+    and explicit index-based negation for velocities.
+
+    15D format: [x, y, z, r1x, r1y, r1z, r2x, r2y, r2z, vx, vy, vz, wx, wy, wz]
+    """
+
+    def _make_sample(self, pose_values):
+        """Create a minimal sample dict with given 15D pose values."""
+        poses = torch.tensor([pose_values], dtype=torch.float32)  # [1, 15]
+        return {
+            'history_occupancy': torch.zeros(1, 4, 4, 4),
+            'future_occupancy': torch.zeros(1, 4, 4, 4),
+            'history_poses': poses.clone(),
+            'future_poses': poses.clone(),
+        }
+
+    def _identity_pose_15d(self, x=1.0, y=2.0, z=3.0, vx=4.0, vy=5.0, vz=6.0, wx=7.0, wy=8.0, wz=9.0):
+        """Build a 15D pose with identity rotation and given position/velocity."""
+        # Identity rotation in 6D: [1,0,0, 0,1,0]
+        return [x, y, z, 1, 0, 0, 0, 1, 0, vx, vy, vz, wx, wy, wz]
+
+    def test_flip_x_position_and_velocity(self):
+        """X-flip should negate x position and vx linear velocity."""
+        from dataset.transforms import RandomFlip3D
+        import random
+
+        flip = RandomFlip3D(p=1.0, axes=('x',))
+        pose = self._identity_pose_15d()
+        sample = self._make_sample(pose)
+
+        random.seed(0)  # Ensure flip triggers
+        result = flip(sample)
+        p = result['history_poses'][0]
+
+        self.assertAlmostEqual(p[0].item(), -1.0)  # x negated
+        self.assertAlmostEqual(p[1].item(), 2.0)    # y unchanged
+        self.assertAlmostEqual(p[2].item(), 3.0)    # z unchanged
+        self.assertAlmostEqual(p[9].item(), -4.0)   # vx negated
+        self.assertAlmostEqual(p[10].item(), 5.0)   # vy unchanged
+        self.assertAlmostEqual(p[11].item(), 6.0)   # vz unchanged
+
+    def test_flip_y_position_and_velocity(self):
+        """Y-flip should negate y position and vy linear velocity."""
+        from dataset.transforms import RandomFlip3D
+        import random
+
+        flip = RandomFlip3D(p=1.0, axes=('y',))
+        pose = self._identity_pose_15d()
+        sample = self._make_sample(pose)
+
+        random.seed(0)
+        result = flip(sample)
+        p = result['history_poses'][0]
+
+        self.assertAlmostEqual(p[0].item(), 1.0)    # x unchanged
+        self.assertAlmostEqual(p[1].item(), -2.0)   # y negated
+        self.assertAlmostEqual(p[2].item(), 3.0)    # z unchanged
+        self.assertAlmostEqual(p[9].item(), 4.0)    # vx unchanged
+        self.assertAlmostEqual(p[10].item(), -5.0)  # vy negated
+        self.assertAlmostEqual(p[11].item(), 6.0)   # vz unchanged
+
+    def test_both_flips_is_180_rotation_around_z(self):
+        """Both flips = 180 deg around Z: negate x, y, vx, vy.
+        Rotation should be composed via matrix multiplication with flip_mat."""
+        from dataset.transforms import RandomFlip3D
+        from dataset.rotation_utils import rotation_6d_to_matrix
+        import random
+
+        flip = RandomFlip3D(p=1.0, axes=('x', 'y'))
+        pose = self._identity_pose_15d()
+        sample = self._make_sample(pose)
+
+        random.seed(0)
+        result = flip(sample)
+        p = result['history_poses'][0]
+
+        # Position: both x and y negated
+        self.assertAlmostEqual(p[0].item(), -1.0)   # x negated
+        self.assertAlmostEqual(p[1].item(), -2.0)   # y negated
+        self.assertAlmostEqual(p[2].item(), 3.0)    # z unchanged
+
+        # Rotation: flip_x and flip_y applied = diag(-1,-1,1) @ I = diag(-1,-1,1)
+        # 6D of diag(-1,-1,1): first two columns = [-1,0,0] and [0,-1,0]
+        rot6d = p[3:9]
+        rot_mat = rotation_6d_to_matrix(rot6d.unsqueeze(0))[0]  # [3,3]
+        expected_mat = torch.diag(torch.tensor([-1.0, -1.0, 1.0]))
+        self.assertTrue(torch.allclose(rot_mat, expected_mat, atol=1e-5),
+                        f"Expected diag(-1,-1,1), got:\n{rot_mat}")
+
+        # Linear velocity: vx and vy negated
+        self.assertAlmostEqual(p[9].item(), -4.0)   # vx negated
+        self.assertAlmostEqual(p[10].item(), -5.0)  # vy negated
+        self.assertAlmostEqual(p[11].item(), 6.0)   # vz unchanged
+
+    def test_double_flip_is_not_identity(self):
+        """Applying flip_x then flip_y should NOT be identity."""
+        from dataset.transforms import RandomFlip3D
+        import random
+
+        pose = self._identity_pose_15d()
+        sample = self._make_sample(pose)
+        original_poses = sample['history_poses'].clone()
+
+        flip = RandomFlip3D(p=1.0, axes=('x', 'y'))
+        random.seed(0)
+        result = flip(sample)
+
+        # Should NOT be identity (position x,y are negated)
+        self.assertFalse(
+            torch.allclose(result['history_poses'], original_poses),
+            "Both flips applied should not produce identity"
+        )
+
+    def test_occupancy_flipped_on_both_axes(self):
+        """When both flips, occupancy should be flipped on both X and Y dims."""
+        from dataset.transforms import RandomFlip3D
+        import random
+
+        occ = torch.zeros(1, 4, 4, 4)
+        occ[0, 0, 0, 0] = 1.0  # Mark corner voxel
+
+        sample = {
+            'history_occupancy': occ.clone(),
+            'future_occupancy': occ.clone(),
+            'history_poses': torch.zeros(1, 15),
+            'future_poses': torch.zeros(1, 15),
+        }
+
+        flip = RandomFlip3D(p=1.0, axes=('x', 'y'))
+        random.seed(0)
+        result = flip(sample)
+
+        # Original at [0,0,0,0], after X+Y flip should be at [0,3,3,0]
+        self.assertAlmostEqual(result['history_occupancy'][0, 3, 3, 0].item(), 1.0)
+        self.assertAlmostEqual(result['history_occupancy'][0, 0, 0, 0].item(), 0.0)
+
+
+class TestRotation6DRoundtrip(unittest.TestCase):
+    """Regression: rotation_6d_to_matrix and matrix_to_rotation_6d must roundtrip."""
+
+    def test_identity_roundtrip(self):
+        from dataset.rotation_utils import rotation_6d_to_matrix, matrix_to_rotation_6d
+        d6 = torch.tensor([[1.0, 0.0, 0.0, 0.0, 1.0, 0.0]])
+        M = rotation_6d_to_matrix(d6)
+        d6_back = matrix_to_rotation_6d(M)
+        torch.testing.assert_close(d6, d6_back, atol=1e-6, rtol=1e-6)
+
+    def test_90deg_z_roundtrip(self):
+        from dataset.rotation_utils import rotation_6d_to_matrix, matrix_to_rotation_6d
+        # 90° Z rotation: columns [0,1,0] and [-1,0,0]
+        d6 = torch.tensor([[0.0, 1.0, 0.0, -1.0, 0.0, 0.0]])
+        M = rotation_6d_to_matrix(d6)
+        d6_back = matrix_to_rotation_6d(M)
+        torch.testing.assert_close(d6, d6_back, atol=1e-6, rtol=1e-6)
+
+    def test_arbitrary_rotation_roundtrip(self):
+        from dataset.rotation_utils import rotation_6d_to_matrix, matrix_to_rotation_6d
+        torch.manual_seed(42)
+        # Generate arbitrary orthonormal 6D from random matrix
+        A = torch.randn(5, 3, 3)
+        U, _, Vh = torch.linalg.svd(A)
+        R = U @ Vh  # Valid rotation matrices
+        # Fix determinant to +1
+        det = torch.det(R)
+        R[det < 0] = -R[det < 0]
+        d6 = matrix_to_rotation_6d(R)
+        M = rotation_6d_to_matrix(d6)
+        d6_back = matrix_to_rotation_6d(M)
+        torch.testing.assert_close(d6, d6_back, atol=1e-5, rtol=1e-5)
+
+    def test_torch_matches_numpy(self):
+        """Torch and numpy rotation_6d_to_matrix must produce same result."""
+        from dataset.rotation_utils import rotation_6d_to_matrix, rotation_6d_to_matrix_np
+        d6 = torch.tensor([0.0, 1.0, 0.0, -1.0, 0.0, 0.0])
+        M_torch = rotation_6d_to_matrix(d6.unsqueeze(0))[0].numpy()
+        M_numpy = rotation_6d_to_matrix_np(d6.numpy())
+        np.testing.assert_allclose(M_torch, M_numpy, atol=1e-6)
 
 
 if __name__ == '__main__':

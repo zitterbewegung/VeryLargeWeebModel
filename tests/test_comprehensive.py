@@ -156,37 +156,37 @@ class TestFuturePoseRNN(unittest.TestCase):
 
     def setUp(self):
         from models.occworld_6dof import FuturePoseRNN
-        self.rnn = FuturePoseRNN(pose_dim=13, hidden_dim=128, context_dim=64)
+        self.rnn = FuturePoseRNN(pose_dim=15, hidden_dim=128, context_dim=64)
 
     def test_forward_shape(self):
-        last_pose = torch.randn(2, 13)
+        last_pose = torch.randn(2, 15)
         context = torch.randn(2, 64)
         future_poses = self.rnn(last_pose, context, num_future=6)
-        self.assertEqual(future_poses.shape, (2, 6, 13))
+        self.assertEqual(future_poses.shape, (2, 6, 15))
 
     def test_single_future(self):
-        last_pose = torch.randn(1, 13)
+        last_pose = torch.randn(1, 15)
         context = torch.randn(1, 64)
         future_poses = self.rnn(last_pose, context, num_future=1)
-        self.assertEqual(future_poses.shape, (1, 1, 13))
+        self.assertEqual(future_poses.shape, (1, 1, 15))
 
     def test_with_initial_hidden(self):
-        last_pose = torch.randn(2, 13)
+        last_pose = torch.randn(2, 15)
         context = torch.randn(2, 64)
         hidden = torch.randn(2, 128)
         future_poses = self.rnn(last_pose, context, num_future=4, hidden=hidden)
-        self.assertEqual(future_poses.shape, (2, 4, 13))
+        self.assertEqual(future_poses.shape, (2, 4, 15))
 
     def test_residual_prediction(self):
         """Later poses should differ from first (residual accumulation)."""
-        last_pose = torch.zeros(1, 13)
+        last_pose = torch.zeros(1, 15)
         context = torch.randn(1, 64)
         future_poses = self.rnn(last_pose, context, num_future=3)
         # All predictions should NOT be identical (residual changes)
         self.assertFalse(torch.allclose(future_poses[:, 0], future_poses[:, 2]))
 
     def test_gradient_flow(self):
-        last_pose = torch.randn(2, 13, requires_grad=True)
+        last_pose = torch.randn(2, 15, requires_grad=True)
         context = torch.randn(2, 64)
         future_poses = self.rnn(last_pose, context, num_future=4)
         future_poses.sum().backward()
@@ -205,8 +205,8 @@ class TestTrainEpoch(unittest.TestCase):
         return {
             'history_occupancy': torch.randn(batch_size, history, *grid),
             'future_occupancy': torch.randn(batch_size, future, *grid),
-            'history_poses': torch.randn(batch_size, history, 13),
-            'future_poses': torch.randn(batch_size, future, 13),
+            'history_poses': torch.randn(batch_size, history, 15),
+            'future_poses': torch.randn(batch_size, future, 15),
         }
 
     def test_batch_validation_skips_bad_batch(self):
@@ -282,11 +282,12 @@ class TestBuild6DoFTargets(unittest.TestCase):
         """global_pose translation should be relative to first history frame."""
         from train import build_6dof_targets
 
-        history_poses = torch.zeros(1, 3, 13)
-        history_poses[0, 0, :7] = torch.tensor([1000.0, 2000.0, 3000.0, 1.0, 0.0, 0.0, 0.0])
-        history_poses[0, 2, :7] = torch.tensor([1012.5, 1992.0, 3010.0, 0.0, 1.0, 0.0, 0.0])
+        history_poses = torch.zeros(1, 3, 15)
+        # position(3) + rotation_6d(6): identity 6D rotation = [1,0,0, 0,1,0]
+        history_poses[0, 0, :9] = torch.tensor([1000.0, 2000.0, 3000.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+        history_poses[0, 2, :9] = torch.tensor([1012.5, 1992.0, 3010.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0])
         future_occ = torch.randint(0, 2, (1, 2, 4, 4, 4), dtype=torch.int64)
-        future_poses = torch.randn(1, 2, 13)
+        future_poses = torch.randn(1, 2, 15)
 
         targets = build_6dof_targets(history_poses, future_occ, future_poses)
 
@@ -330,10 +331,10 @@ class TestDownloadUAVScenesFromHF(unittest.TestCase):
     """Test HuggingFace download for UAVScenes."""
 
     @patch('zipfile.ZipFile')
-    @patch('train.snapshot_download', create=True)
-    def test_hf_download_default_interval(self, mock_snapshot, mock_zipfile):
+    def test_hf_download_default_interval(self, mock_zipfile):
         """HF download with default interval=5 downloads and extracts zips."""
         import tempfile, os
+        mock_snapshot = MagicMock()
         mock_module = MagicMock()
         mock_module.snapshot_download = mock_snapshot
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -351,10 +352,10 @@ class TestDownloadUAVScenesFromHF(unittest.TestCase):
                              ["interval5_CAM_LIDAR.zip"])
 
     @patch('zipfile.ZipFile')
-    @patch('train.snapshot_download', create=True)
-    def test_hf_download_interval5(self, mock_snapshot, mock_zipfile):
+    def test_hf_download_interval5(self, mock_zipfile):
         """HF download with interval=5 downloads correct files."""
         import tempfile, os
+        mock_snapshot = MagicMock()
         mock_module = MagicMock()
         mock_module.snapshot_download = mock_snapshot
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -376,9 +377,9 @@ class TestDownloadUAVScenesFromHF(unittest.TestCase):
             result = _download_uavscenes_from_hf("/tmp/data")
         self.assertFalse(result)
 
-    @patch('train.snapshot_download', create=True)
-    def test_hf_download_exception(self, mock_snapshot):
+    def test_hf_download_exception(self):
         """Returns False when snapshot_download raises an exception."""
+        mock_snapshot = MagicMock()
         mock_module = MagicMock()
         mock_module.snapshot_download = mock_snapshot
         mock_snapshot.side_effect = Exception("Network error")
@@ -389,16 +390,16 @@ class TestDownloadUAVScenesFromHF(unittest.TestCase):
 
     def test_s3_download_tries_hf_first_for_uavscenes(self):
         """_download_dataset_from_s3 tries HF first for uavscenes."""
-        from train import _download_dataset_from_s3
-        with patch('train._download_uavscenes_from_hf', return_value=True) as mock_hf:
+        from training.data_validation import _download_dataset_from_s3
+        with patch('training.data_validation._download_uavscenes_from_hf', return_value=True) as mock_hf:
             result = _download_dataset_from_s3("/tmp/data", "uavscenes", interval=5)
         self.assertTrue(result)
         mock_hf.assert_called_once_with("/tmp/data", interval=5)
 
     def test_s3_download_falls_back_when_hf_fails(self):
         """_download_dataset_from_s3 falls back to S3 when HF fails for uavscenes."""
-        from train import _download_dataset_from_s3
-        with patch('train._download_uavscenes_from_hf', return_value=False), \
+        from training.data_validation import _download_dataset_from_s3
+        with patch('training.data_validation._download_uavscenes_from_hf', return_value=False), \
              patch('subprocess.run') as mock_run:
             # Simulate AWS CLI not found
             mock_run.side_effect = FileNotFoundError
@@ -407,8 +408,8 @@ class TestDownloadUAVScenesFromHF(unittest.TestCase):
 
     def test_s3_download_skips_hf_for_gazebo(self):
         """_download_dataset_from_s3 does NOT try HF for non-uavscenes types."""
-        from train import _download_dataset_from_s3
-        with patch('train._download_uavscenes_from_hf') as mock_hf, \
+        from training.data_validation import _download_dataset_from_s3
+        with patch('training.data_validation._download_uavscenes_from_hf') as mock_hf, \
              patch('subprocess.run') as mock_run:
             mock_run.side_effect = FileNotFoundError
             _download_dataset_from_s3("/tmp/data", "gazebo")
@@ -433,7 +434,7 @@ class TestValidatePretrainedModels(unittest.TestCase):
         )
         self.assertFalse(result)
 
-    @patch('train.PRETRAINED_MODELS', {
+    @patch('training.data_validation.PRETRAINED_MODELS', {
         "occworld_checkpoint": {
             "s3_key": "test", "local_path": "test",
             "min_size": 100, "description": "test",
@@ -441,7 +442,7 @@ class TestValidatePretrainedModels(unittest.TestCase):
     })
     def test_valid_model_file(self):
         """Should return True for existing model file."""
-        from train import validate_pretrained_models
+        from training.data_validation import validate_pretrained_models
         with tempfile.NamedTemporaryFile(suffix='.pth', delete=False) as f:
             f.write(b'\x00' * 1000)  # Above mocked min_size of 100
             f.flush()
@@ -552,21 +553,14 @@ class TestUAVScenesVoxelization(unittest.TestCase):
 class TestUAVScenesTransforms(unittest.TestCase):
     """Test UAVScenes coordinate transformations."""
 
-    def test_quaternion_to_rotation_identity(self):
-        """Identity quaternion [1,0,0,0] should give identity rotation."""
-        from dataset.uavscenes_dataset import UAVScenesDataset
-        ds = UAVScenesDataset.__new__(UAVScenesDataset)  # No __init__
-        quat = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
-        R = ds._quaternion_to_rotation_matrix(quat)
-        np.testing.assert_allclose(R, np.eye(3), atol=1e-6)
-
     def test_ego_transform_uses_transpose(self):
         """Ego-frame transform should use R.T (inverse rotation)."""
         from dataset.uavscenes_dataset import UAVScenesDataset
         ds = UAVScenesDataset.__new__(UAVScenesDataset)
 
-        # Identity pose at origin
-        pose = np.array([0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+        # Identity pose at origin (15D: pos(3) + rot6d(6) + vel(6))
+        # Identity 6D rotation: [1,0,0, 0,1,0]
+        pose = np.array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
         points = np.array([[1.0, 2.0, 3.0]], dtype=np.float32)
 
         result = ds._transform_points_to_ego(points, pose)
@@ -577,7 +571,8 @@ class TestUAVScenesTransforms(unittest.TestCase):
         from dataset.uavscenes_dataset import UAVScenesDataset
         ds = UAVScenesDataset.__new__(UAVScenesDataset)
 
-        pose = np.array([0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+        # 15D identity pose
+        pose = np.array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
         points = np.zeros((0, 3), dtype=np.float32)
         result = ds._transform_points_to_ego(points, pose)
         self.assertEqual(result.shape[0], 0)
@@ -592,16 +587,18 @@ class TestUAVScenesVelocity(unittest.TestCase):
         ds = UAVScenesDataset.__new__(UAVScenesDataset)
         ds.config = UAVScenesConfig()
 
-        pose_curr = np.array([1, 2, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
-        pose_prev = np.array([0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+        # 15D: pos(3) + rot6d(6) + lin_vel(3) + ang_vel(3)
+        # Identity 6D rotation: [1,0,0, 0,1,0]
+        pose_curr = np.array([1, 2, 3, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+        pose_prev = np.array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
         original = pose_curr.copy()
 
         result = ds._compute_velocity(pose_curr, pose_prev, dt=0.1)
 
         # Input should NOT be modified
         np.testing.assert_array_equal(pose_curr, original)
-        # Result should have non-zero velocities
-        self.assertFalse(np.allclose(result[7:10], 0))
+        # Result should have non-zero linear velocities at indices 9:12
+        self.assertFalse(np.allclose(result[9:12], 0))
 
     def test_velocity_clamped_to_physical_limits(self):
         """Extreme pose jumps should produce clamped velocities."""
@@ -609,24 +606,29 @@ class TestUAVScenesVelocity(unittest.TestCase):
         ds = UAVScenesDataset.__new__(UAVScenesDataset)
         ds.config = UAVScenesConfig(max_linear_velocity=20.0, max_angular_velocity=6.28)
 
-        # 500m jump in 0.1s → 5000 m/s raw, should be clamped to 20
-        pose_curr = np.array([500, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
-        pose_prev = np.zeros(13, dtype=np.float32)
-        pose_prev[3] = 1.0  # identity quaternion
+        # 500m jump in 0.1s -> 5000 m/s raw, should be clamped to 20
+        # 15D pose with identity 6D rotation [1,0,0, 0,1,0]
+        pose_curr = np.array([500, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+        pose_prev = np.zeros(15, dtype=np.float32)
+        # Identity 6D rotation
+        pose_prev[3] = 1.0   # r1x
+        pose_prev[7] = 1.0   # r2y
 
         result = ds._compute_velocity(pose_curr, pose_prev, dt=0.1)
 
-        self.assertAlmostEqual(result[7], 20.0, places=1)  # clamped
-        self.assertAlmostEqual(result[8], 0.0, places=1)
-        self.assertAlmostEqual(result[9], 0.0, places=1)
+        # Linear velocity at indices 9:12
+        self.assertAlmostEqual(result[9], 20.0, places=1)   # clamped
+        self.assertAlmostEqual(result[10], 0.0, places=1)
+        self.assertAlmostEqual(result[11], 0.0, places=1)
 
     def test_velocity_zero_dt(self):
         """Zero dt should return input unchanged."""
         from dataset.uavscenes_dataset import UAVScenesDataset
         ds = UAVScenesDataset.__new__(UAVScenesDataset)
 
-        pose_curr = np.array([1, 2, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
-        pose_prev = np.zeros(13, dtype=np.float32)
+        # 15D pose with identity 6D rotation
+        pose_curr = np.array([1, 2, 3, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+        pose_prev = np.zeros(15, dtype=np.float32)
 
         result = ds._compute_velocity(pose_curr, pose_prev, dt=0)
         np.testing.assert_array_equal(result, pose_curr)
@@ -661,9 +663,10 @@ class TestUAVScenesPoseNormalization(unittest.TestCase):
         }]
 
         poses = {
-            0: np.array([1000.0, 2000.0, 3000.0, 1.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0], dtype=np.float32),
-            1: np.array([1001.5, 1999.0, 3002.0, 1.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0], dtype=np.float32),
-            2: np.array([1003.0, 1998.5, 3005.5, 1.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0], dtype=np.float32),
+            # 15D: pos(3) + rot6d(6) + vel(6), identity rotation = [1,0,0, 0,1,0]
+            0: np.array([1000.0, 2000.0, 3000.0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32),
+            1: np.array([1001.5, 1999.0, 3002.0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32),
+            2: np.array([1003.0, 1998.5, 3005.5, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32),
         }
 
         ds._load_pose = lambda scene_folder, frame_idx, frame_filename='': poses[frame_idx].copy()
@@ -730,7 +733,7 @@ class TestGazeboDatasetLoading(unittest.TestCase):
             self.assertEqual(result.dtype, torch.float32)
 
     def test_load_pose_shape(self):
-        """Pose should be 13-element float tensor."""
+        """Pose should be 15-element float tensor (6D rotation format)."""
         from dataset.gazebo_occworld_dataset import GazeboOccWorldDataset
         ds = GazeboOccWorldDataset.__new__(GazeboOccWorldDataset)
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -738,7 +741,7 @@ class TestGazeboDatasetLoading(unittest.TestCase):
             result = ds._load_pose(
                 os.path.join(tmpdir, 'test_session'), '000000'
             )
-            self.assertEqual(result.shape, (13,))
+            self.assertEqual(result.shape, (15,))
             self.assertEqual(result.dtype, torch.float32)
 
     def test_load_lidar_shape(self):
@@ -789,11 +792,11 @@ class TestCollateFn(unittest.TestCase):
         cam_img = torch.randn(3, 64, 64)
         batch = [
             {
-                'history_poses': torch.randn(4, 13),
+                'history_poses': torch.randn(4, 15),
                 'history_occupancy': torch.randn(4, 8, 8, 8),
                 'future_occupancy': torch.randn(6, 8, 8, 8),
-                'future_poses': torch.randn(6, 13),
-                'agent_type': 1,
+                'future_poses': torch.randn(6, 15),
+                'agent_type': torch.tensor(1),
                 'history_lidar': [torch.randn(100, 4)],
                 'future_lidar': [torch.randn(100, 4)],
                 'history_images': [{'cam0': cam_img}] * 4,
@@ -802,7 +805,7 @@ class TestCollateFn(unittest.TestCase):
         ]
 
         collated = collate_fn(batch)
-        self.assertEqual(collated['history_poses'].shape, (3, 4, 13))
+        self.assertEqual(collated['history_poses'].shape, (3, 4, 15))
         self.assertEqual(collated['history_occupancy'].shape, (3, 4, 8, 8, 8))
         self.assertEqual(collated['future_occupancy'].shape, (3, 6, 8, 8, 8))
         self.assertEqual(collated['agent_type'].shape, (3,))
@@ -1113,13 +1116,13 @@ class TestSimpleOccupancyModelDetailed(unittest.TestCase):
     def test_forward_with_poses(self):
         """Model should return poses when history_poses provided."""
         x = torch.randn(1, 4, 8, 8, 8)
-        h_poses = torch.randn(1, 4, 13)
-        f_poses = torch.randn(1, 6, 13)
+        h_poses = torch.randn(1, 4, 15)
+        f_poses = torch.randn(1, 6, 15)
         output = self.model(x, h_poses, f_poses)
         if isinstance(output, dict):
             self.assertIn('future_occupancy', output)
             self.assertIn('future_poses', output)
-            self.assertEqual(output['future_poses'].shape, (1, 6, 13))
+            self.assertEqual(output['future_poses'].shape, (1, 6, 15))
 
     def test_output_range(self):
         """Occupancy output should be in [0, 1] after sigmoid."""
@@ -1303,14 +1306,14 @@ class TestMiniTrainingRun(unittest.TestCase):
         optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
         criterion = OccupancyLoss()
 
-        # Tiny dataset
+        # Tiny dataset (15D poses)
         batches = []
         for _ in range(3):
             batches.append({
                 'history_occupancy': torch.randn(2, 2, 4, 4, 4),
                 'future_occupancy': torch.randint(0, 2, (2, 2, 4, 4, 4)).float(),
-                'history_poses': torch.randn(2, 2, 13),
-                'future_poses': torch.randn(2, 2, 13),
+                'history_poses': torch.randn(2, 2, 15),
+                'future_poses': torch.randn(2, 2, 15),
             })
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1337,13 +1340,13 @@ class TestMiniTrainingRun(unittest.TestCase):
         optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
         criterion = OccupancyLoss()
 
-        # Fixed dataset for consistent comparison
+        # Fixed dataset for consistent comparison (15D poses)
         torch.manual_seed(42)
         batches = [{
             'history_occupancy': torch.randn(2, 2, 4, 4, 4),
             'future_occupancy': torch.randint(0, 2, (2, 2, 4, 4, 4)).float(),
-            'history_poses': torch.randn(2, 2, 13),
-            'future_poses': torch.randn(2, 2, 13),
+            'history_poses': torch.randn(2, 2, 15),
+            'future_poses': torch.randn(2, 2, 15),
         }]
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1483,7 +1486,8 @@ class TestUAVScenesFallbackWarning(unittest.TestCase):
 
         # Points far from ego pose range
         points = np.array([[1000.0, 1000.0, 1000.0]], dtype=np.float32)
-        pose = np.array([0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+        # 15D identity pose: pos(3) + rot6d(6) + vel(6)
+        pose = np.array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
 
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
@@ -1502,7 +1506,8 @@ class TestUAVScenesFallbackWarning(unittest.TestCase):
         ds.config = UAVScenesConfig(ego_frame=True, fallback_to_lidar_center=True, min_in_range_ratio=0.0)
 
         points = np.array([[10.0, 0.0, 0.0]], dtype=np.float32)
-        pose = np.array([5.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+        # 15D pose with identity 6D rotation
+        pose = np.array([5.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
         sequence_origin = np.array([1.0, 0.0, 0.0], dtype=np.float32)
 
         aligned, new_origin, used_lidar_center = ds._align_points(points, pose, sequence_origin)
@@ -1570,8 +1575,8 @@ class TestOccupancyRateLogging(unittest.TestCase):
         batches = [{
             'history_occupancy': torch.randn(2, 2, 4, 4, 4),
             'future_occupancy': torch.randint(0, 2, (2, 2, 4, 4, 4)).float(),
-            'history_poses': torch.randn(2, 2, 13),
-            'future_poses': torch.randn(2, 2, 13),
+            'history_poses': torch.randn(2, 2, 15),
+            'future_poses': torch.randn(2, 2, 15),
         }]
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1727,13 +1732,13 @@ class TestPerTimestepMetrics(unittest.TestCase):
         # Model returns [B, T, X, Y, Z] output
         pred_occ = torch.rand(2, T, 4, 4, 4)
         model.return_value = {'future_occupancy': pred_occ,
-                              'future_poses': torch.randn(2, T, 13)}
+                              'future_poses': torch.randn(2, T, 15)}
 
         batch = {
             'history_occupancy': torch.randn(2, 2, 4, 4, 4),
             'future_occupancy': torch.randint(0, 2, (2, T, 4, 4, 4)).float(),
-            'history_poses': torch.randn(2, 2, 13),
-            'future_poses': torch.randn(2, T, 13),
+            'history_poses': torch.randn(2, 2, 15),
+            'future_poses': torch.randn(2, T, 15),
         }
         dataloader = [batch]
 
@@ -1760,8 +1765,8 @@ class TestPerTimestepMetrics(unittest.TestCase):
         batch = {
             'history_occupancy': torch.randn(2, 2, 4, 4, 4),
             'future_occupancy': torch.randint(0, 2, (2, 4, 4, 4)).float(),
-            'history_poses': torch.randn(2, 2, 13),
-            'future_poses': torch.randn(2, 2, 13),
+            'history_poses': torch.randn(2, 2, 15),
+            'future_poses': torch.randn(2, 2, 15),
         }
         dataloader = [batch]
 

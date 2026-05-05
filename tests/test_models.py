@@ -23,7 +23,7 @@ class TestOccWorld6DoFConfig(unittest.TestCase):
         self.assertEqual(config.grid_size, (200, 200, 121))
         self.assertEqual(config.history_frames, 4)
         self.assertEqual(config.future_frames, 6)
-        self.assertEqual(config.pose_dim, 13)
+        self.assertEqual(config.pose_dim, 15)
         self.assertTrue(config.enable_uncertainty)
         self.assertTrue(config.enable_relocalization)
         self.assertTrue(config.enable_place_recognition)
@@ -81,7 +81,7 @@ class TestOccWorld6DoFModel(unittest.TestCase):
 
         # Create dummy inputs
         history_occ = torch.rand(B, T_h, X, Y, Z)
-        history_poses = torch.rand(B, T_h, 13)
+        history_poses = torch.rand(B, T_h, 15)
 
         # Forward pass
         outputs = self.model(history_occ, history_poses)
@@ -95,9 +95,9 @@ class TestOccWorld6DoFModel(unittest.TestCase):
 
         # Check shapes
         self.assertEqual(outputs['future_occupancy'].shape, (B, T_f, X, Y, Z))
-        self.assertEqual(outputs['future_poses'].shape, (B, T_f, 13))
+        self.assertEqual(outputs['future_poses'].shape, (B, T_f, 15))
         self.assertEqual(outputs['uncertainty'].shape, (B, T_f, 6))
-        self.assertEqual(outputs['global_pose'].shape, (B, 7))
+        self.assertEqual(outputs['global_pose'].shape, (B, 9))
         self.assertEqual(outputs['place_embedding'].shape, (B, self.config.place_embedding_dim))
 
     def test_forward_pass_without_optional_heads(self):
@@ -117,7 +117,7 @@ class TestOccWorld6DoFModel(unittest.TestCase):
         model = OccWorld6DoF(config)
 
         history_occ = torch.rand(2, 2, 32, 32, 16)
-        history_poses = torch.rand(2, 2, 13)
+        history_poses = torch.rand(2, 2, 15)
 
         outputs = model(history_occ, history_poses)
 
@@ -143,17 +143,17 @@ class TestOccWorld6DoFModel(unittest.TestCase):
         model = OccWorld6DoF(config)
 
         history_occ = torch.rand(2, 2, 32, 32, 16)
-        history_poses = torch.rand(2, 2, 13)
+        history_poses = torch.rand(2, 2, 15)
 
         outputs = model(history_occ, history_poses)
 
         self.assertEqual(outputs['future_occupancy'].shape, (2, 3, 32, 32, 16))
-        self.assertEqual(outputs['future_poses'].shape, (2, 3, 13))
+        self.assertEqual(outputs['future_poses'].shape, (2, 3, 15))
 
     def test_output_ranges(self):
         """Test that outputs are in valid ranges."""
         history_occ = torch.rand(2, 2, 32, 32, 16)
-        history_poses = torch.rand(2, 2, 13)
+        history_poses = torch.rand(2, 2, 15)
 
         outputs = self.model(history_occ, history_poses)
 
@@ -205,8 +205,8 @@ class TestPoseEncoderDecoder(unittest.TestCase):
         """Test pose encoder."""
         from models.occworld_6dof import PoseEncoder
 
-        encoder = PoseEncoder(pose_dim=13, hidden_dim=64, out_dim=128)
-        poses = torch.rand(2, 4, 13)  # B, T, pose_dim
+        encoder = PoseEncoder(pose_dim=15, hidden_dim=64, out_dim=128)
+        poses = torch.rand(2, 4, 15)  # B, T, pose_dim
 
         features = encoder(poses)
 
@@ -216,12 +216,12 @@ class TestPoseEncoderDecoder(unittest.TestCase):
         """Test pose decoder."""
         from models.occworld_6dof import PoseDecoder
 
-        decoder = PoseDecoder(in_dim=128, hidden_dim=64, pose_dim=13)
+        decoder = PoseDecoder(in_dim=128, hidden_dim=64, pose_dim=15)
         features = torch.rand(2, 6, 128)  # B, T, feature_dim
 
         poses = decoder(features)
 
-        self.assertEqual(poses.shape, (2, 6, 13))
+        self.assertEqual(poses.shape, (2, 6, 15))
 
 
 class TestCountParameters(unittest.TestCase):
@@ -270,14 +270,14 @@ class TestSimpleOccupancyModel(unittest.TestCase):
         model = SimpleOccupancyModel(MockConfig())
 
         history_occ = torch.rand(2, 2, 32, 32, 16)
-        history_poses = torch.rand(2, 2, 13)
+        history_poses = torch.rand(2, 2, 15)
 
         outputs = model(history_occ, history_poses)
 
         self.assertIn('future_occupancy', outputs)
         self.assertIn('future_poses', outputs)
         self.assertEqual(outputs['future_occupancy'].shape, (2, 3, 32, 32, 16))
-        self.assertEqual(outputs['future_poses'].shape, (2, 3, 13))
+        self.assertEqual(outputs['future_poses'].shape, (2, 3, 15))
 
     def test_simple_model_without_poses(self):
         """Test simple model works without pose input."""

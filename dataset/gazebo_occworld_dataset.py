@@ -25,10 +25,10 @@ Output Format (compatible with OccWorld training loop):
     {
         'history_images': List[Dict[str, Tensor]],  # [T_h] x {cam_name: [3,H,W]}
         'history_lidar': List[Tensor],              # [T_h] x [N,4]
-        'history_poses': Tensor,                    # [T_h, 13]
+        'history_poses': Tensor,                    # [T_h, 15]
         'history_occupancy': Tensor,                # [T_h, X, Y, Z]
         'future_occupancy': Tensor,                 # [T_f, X, Y, Z]
-        'future_poses': Tensor,                     # [T_f, 13]
+        'future_poses': Tensor,                     # [T_f, 15]
         'agent_type': int,                          # 0=ground, 1=aerial
     }
 """
@@ -45,6 +45,8 @@ import cv2
 cv2.setNumThreads(0)  # Disable OpenCV threading to avoid thread spawn errors
 import torch
 from torch.utils.data import Dataset, DataLoader
+
+from dataset.rotation_utils import quat_wxyz_to_rotation_6d_np, pose_13d_to_15d
 
 
 @dataclass
@@ -433,10 +435,11 @@ class GazeboOccWorldDataset(Dataset):
             'history_occupancy': torch.stack(history_occupancy),
             'future_occupancy': torch.stack(future_occupancy),
             'future_poses': torch.stack(future_poses),
-            'agent_type': agent_type,
+            'agent_type': torch.tensor(agent_type),
             'session': os.path.basename(session_dir),
             'frames': frames,
             'domain_tag': 'sim',
+            'frame': 'ego',
         }
 
         if self.transform:
@@ -508,8 +511,8 @@ class GazeboOccWorldDataset(Dataset):
         """
         Load vehicle pose from JSON.
 
-        Returns pose as a 13-element tensor:
-        [x, y, z, qw, qx, qy, qz, vx, vy, vz, wx, wy, wz]
+        Returns pose as a 15-element tensor (6D rotation representation):
+        [x, y, z, r1x, r1y, r1z, r2x, r2y, r2z, vx, vy, vz, wx, wy, wz]
         """
         pose_path = os.path.join(session_dir, 'poses', f'{frame_id}.json')
 
@@ -524,7 +527,8 @@ class GazeboOccWorldDataset(Dataset):
                 raise ValueError(f"pose_13d in {pose_path} has length {pose_arr.shape[0]} (expected >=13)")
             pose_arr = pose_arr[:13].copy()
             pose_arr[3:7] = self._normalize_quaternion_wxyz(pose_arr[3:7])
-            return torch.from_numpy(pose_arr)
+            pose_arr_15d = pose_13d_to_15d(pose_arr)
+            return torch.from_numpy(pose_arr_15d)
 
         pos = data['position']
         ori = data['orientation']
@@ -536,12 +540,14 @@ class GazeboOccWorldDataset(Dataset):
             ori.get('z', 0.0),
         ])
 
-        return torch.tensor([
+        pose_13d_arr = np.array([
             pos['x'], pos['y'], pos['z'],
             quat_wxyz[0], quat_wxyz[1], quat_wxyz[2], quat_wxyz[3],
             vel['linear']['x'], vel['linear']['y'], vel['linear']['z'],
             vel['angular']['x'], vel['angular']['y'], vel['angular']['z'],
-        ], dtype=torch.float32)
+        ], dtype=np.float32)
+        pose_15d = pose_13d_to_15d(pose_13d_arr)
+        return torch.from_numpy(pose_15d)
 
     def _load_occupancy(self, session_dir: str, frame_id: str) -> torch.Tensor:
         """Load occupancy ground truth."""
@@ -566,7 +572,7 @@ def collate_fn(batch: List[Dict]) -> Dict[str, Any]:
     collated['history_occupancy'] = torch.stack([s['history_occupancy'] for s in batch])
     collated['future_occupancy'] = torch.stack([s['future_occupancy'] for s in batch])
     collated['future_poses'] = torch.stack([s['future_poses'] for s in batch])
-    collated['agent_type'] = torch.tensor([s['agent_type'] for s in batch])
+    collated['agent_type'] = torch.stack([s['agent_type'] for s in batch])
 
     # Handle images (list of list of dicts)
     # Output: {cam_name: [B, T, C, H, W]}
@@ -584,6 +590,11 @@ def collate_fn(batch: List[Dict]) -> Dict[str, Any]:
     # Handle LiDAR (variable length)
     # Keep as list for now; models should handle padding
     collated['history_lidar'] = [s['history_lidar'] for s in batch]
+
+    # Preserve metadata
+    for key in ('session', 'frames', 'domain_tag', 'frame'):
+        if key in batch[0]:
+            collated[key] = [s[key] for s in batch]
 
     return collated
 

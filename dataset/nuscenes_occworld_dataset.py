@@ -12,6 +12,8 @@ from torch.utils.data import Dataset
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass
 
+from dataset.rotation_utils import pose_13d_to_15d
+
 try:
     from nuscenes.nuscenes import NuScenes
     from nuscenes.utils.splits import create_splits_scenes
@@ -75,8 +77,8 @@ class NuScenesOccWorldDataset(Dataset):
         # Warn about zero velocity channels
         if not config.estimate_velocity:
             warnings.warn(
-                "NuScenesOccWorldDataset: velocity channels (indices 7-12) are zero-padded. "
-                "46% of the 13D pose input is uninformative. Set estimate_velocity=True "
+                "NuScenesOccWorldDataset: velocity channels (indices 9-14) are zero-padded. "
+                "40% of the 15D pose input is uninformative. Set estimate_velocity=True "
                 "in NuScenesConfig to enable finite-difference velocity estimation, or use "
                 "NuScenes6DoFDataset which computes velocities by default.",
                 stacklevel=2,
@@ -140,15 +142,16 @@ class NuScenesOccWorldDataset(Dataset):
         pos = np.array(ego_pose['translation'])  # x, y, z
         rot = np.array(ego_pose['rotation'])     # qw, qx, qy, qz
 
-        # Combine into 13D pose for compatibility with model pose encoder:
-        # [x, y, z, qw, qx, qy, qz, vx, vy, vz, wx, wy, wz]
-        # nuScenes quaternion is already (qw, qx, qy, qz) — keep as-is
+        # Build 13D pose then convert to 15D (6D rotation representation):
+        # 13D: [x, y, z, qw, qx, qy, qz, vx, vy, vz, wx, wy, wz]
+        # 15D: [x, y, z, r1x, r1y, r1z, r2x, r2y, r2z, vx, vy, vz, wx, wy, wz]
         # WARNING: nuScenes basic loader provides no velocity data.
         # This zeros-out the velocity channels (linear_vel + angular_vel),
         # which weakens motion forecasting quality. For velocity estimation,
         # use NuScenes6DoFDataset instead (computes velocity from consecutive poses).
         vel = np.zeros(6)
-        return np.concatenate([pos, rot, vel])
+        pose_13d = np.concatenate([pos, rot, vel])
+        return pose_13d_to_15d(pose_13d)
 
     def _points_to_occupancy(self, points: np.ndarray) -> np.ndarray:
         """Convert point cloud to occupancy grid."""
@@ -180,8 +183,8 @@ class NuScenesOccWorldDataset(Dataset):
         """Estimate velocity via finite differences between consecutive poses.
 
         Args:
-            pose_curr: Current 13D pose [pos(3) + quat(4) + vel(6)]
-            pose_prev: Previous 13D pose
+            pose_curr: Current 15D pose [pos(3) + rot_6d(6) + vel(6)]
+            pose_prev: Previous 15D pose
             token_curr: Current sample token (for timestamp lookup)
             token_prev: Previous sample token
 
@@ -197,11 +200,11 @@ class NuScenesOccWorldDataset(Dataset):
         dt = max(dt, 0.01)  # avoid division by zero
 
         result = pose_curr.copy()
-        # Linear velocity
-        result[7:10] = (pose_curr[:3] - pose_prev[:3]) / dt
-        # Angular velocity (simple finite difference on quaternion)
-        # For more accurate angular velocity, use quaternion log map
-        result[10:13] = 0.0  # placeholder — quaternion diff is complex without pyquaternion
+        # Linear velocity (indices 9:12 in 15D format)
+        result[9:12] = (pose_curr[:3] - pose_prev[:3]) / dt
+        # Angular velocity (indices 12:15 in 15D format)
+        # For more accurate angular velocity, use rotation matrix log map
+        result[12:15] = 0.0  # placeholder — rotation diff is complex without additional utils
         return result
 
     def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
@@ -243,8 +246,10 @@ class NuScenesOccWorldDataset(Dataset):
             'future_occupancy': torch.from_numpy(np.stack(future_occ)).float(),
             'history_poses': torch.from_numpy(np.stack(history_poses)).float(),
             'future_poses': torch.from_numpy(np.stack(future_poses)).float(),
+            'agent_type': torch.tensor(0),  # Ground vehicle
             'scene_name': sample_info['scene_name'],
             'domain_tag': 'real',
+            'frame': 'ego',
         }
 
         if self.transform is not None:
@@ -255,12 +260,17 @@ class NuScenesOccWorldDataset(Dataset):
 
 def collate_fn(batch: List[Dict]) -> Dict[str, torch.Tensor]:
     """Collate function for DataLoader."""
-    return {
+    collated = {
         'history_occupancy': torch.stack([b['history_occupancy'] for b in batch]),
         'future_occupancy': torch.stack([b['future_occupancy'] for b in batch]),
         'history_poses': torch.stack([b['history_poses'] for b in batch]),
         'future_poses': torch.stack([b['future_poses'] for b in batch]),
+        'agent_type': torch.stack([b['agent_type'] for b in batch]),
     }
+    for key in ('scene_name', 'domain_tag', 'frame'):
+        if key in batch[0]:
+            collated[key] = [b[key] for b in batch]
+    return collated
 
 
 if __name__ == '__main__':

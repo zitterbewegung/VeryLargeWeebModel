@@ -56,11 +56,11 @@ class TestGazeboCollateFn(unittest.TestCase):
         batch = []
         for i in range(2):
             sample = {
-                'history_poses': torch.rand(4, 13),
+                'history_poses': torch.rand(4, 15),
                 'history_occupancy': torch.rand(4, 32, 32, 16),
                 'future_occupancy': torch.rand(6, 32, 32, 16),
-                'future_poses': torch.rand(6, 13),
-                'agent_type': i % 2,
+                'future_poses': torch.rand(6, 15),
+                'agent_type': torch.tensor(i % 2),
                 'history_images': [
                     {'CAM_FRONT': torch.rand(3, 224, 224)} for _ in range(4)
                 ],
@@ -71,10 +71,10 @@ class TestGazeboCollateFn(unittest.TestCase):
         collated = collate_fn(batch)
 
         # Check shapes
-        self.assertEqual(collated['history_poses'].shape, (2, 4, 13))
+        self.assertEqual(collated['history_poses'].shape, (2, 4, 15))
         self.assertEqual(collated['history_occupancy'].shape, (2, 4, 32, 32, 16))
         self.assertEqual(collated['future_occupancy'].shape, (2, 6, 32, 32, 16))
-        self.assertEqual(collated['future_poses'].shape, (2, 6, 13))
+        self.assertEqual(collated['future_poses'].shape, (2, 6, 15))
         self.assertEqual(collated['agent_type'].shape, (2,))
 
         # Check images are collated correctly
@@ -128,8 +128,8 @@ class TestUAVScenesCollateFn(unittest.TestCase):
             sample = {
                 'history_occupancy': torch.rand(4, 32, 32, 16),
                 'future_occupancy': torch.rand(6, 32, 32, 16),
-                'history_poses': torch.rand(4, 13),
-                'future_poses': torch.rand(6, 13),
+                'history_poses': torch.rand(4, 15),
+                'future_poses': torch.rand(6, 15),
                 'agent_type': torch.tensor(1),
                 'scene': 'AMtown',
                 'scene_folder': 'interval1_AMtown01',
@@ -140,8 +140,8 @@ class TestUAVScenesCollateFn(unittest.TestCase):
 
         self.assertEqual(collated['history_occupancy'].shape, (2, 4, 32, 32, 16))
         self.assertEqual(collated['future_occupancy'].shape, (2, 6, 32, 32, 16))
-        self.assertEqual(collated['history_poses'].shape, (2, 4, 13))
-        self.assertEqual(collated['future_poses'].shape, (2, 6, 13))
+        self.assertEqual(collated['history_poses'].shape, (2, 4, 15))
+        self.assertEqual(collated['future_poses'].shape, (2, 6, 15))
         self.assertEqual(collated['agent_type'].shape, (2,))
 
 
@@ -297,8 +297,8 @@ class TestDatasetWithMockData(unittest.TestCase):
         # Check shapes
         self.assertEqual(sample['history_occupancy'].shape, (2, 32, 32, 16))
         self.assertEqual(sample['future_occupancy'].shape, (3, 32, 32, 16))
-        self.assertEqual(sample['history_poses'].shape, (2, 13))
-        self.assertEqual(sample['future_poses'].shape, (3, 13))
+        self.assertEqual(sample['history_poses'].shape, (2, 15))
+        self.assertEqual(sample['future_poses'].shape, (3, 15))
 
     def test_dataset_validation(self):
         """Test dataset validation method."""
@@ -318,9 +318,10 @@ class TestDatasetWithMockData(unittest.TestCase):
         self.assertIn('motion_stats', stats)
         self.assertIn('occupancy_stats', stats)
 
-    def test_gazebo_pose_quaternion_order_is_wxyz(self):
-        """Gazebo pose loader should convert orientation dict to [w, x, y, z]."""
+    def test_gazebo_pose_rotation_6d_from_orientation(self):
+        """Gazebo pose loader should produce 6D rotation from orientation dict."""
         from dataset.gazebo_occworld_dataset import GazeboOccWorldDataset, DatasetConfig
+        from dataset.rotation_utils import quat_wxyz_to_rotation_6d_np
 
         frame_id = '000000'
         pose_path = os.path.join(self.session_dir, 'poses', f'{frame_id}.json')
@@ -336,13 +337,15 @@ class TestDatasetWithMockData(unittest.TestCase):
         )
         pose = dataset._load_pose(self.session_dir, frame_id).numpy()
 
-        expected = np.array([0.5, 0.2, -0.3, 0.4], dtype=np.float32)
-        expected = expected / np.linalg.norm(expected)
-        np.testing.assert_allclose(pose[3:7], expected, rtol=1e-6, atol=1e-6)
+        quat_wxyz = np.array([0.5, 0.2, -0.3, 0.4], dtype=np.float32)
+        quat_wxyz = quat_wxyz / np.linalg.norm(quat_wxyz)
+        expected_6d = quat_wxyz_to_rotation_6d_np(quat_wxyz)
+        np.testing.assert_allclose(pose[3:9], expected_6d, rtol=1e-5, atol=1e-5)
 
-    def test_gazebo_pose_prefers_pose_13d_when_present(self):
-        """pose_13d should be treated as canonical source when available."""
+    def test_gazebo_pose_prefers_pose_13d_converted_to_15d(self):
+        """pose_13d should be converted to 15D via pose_13d_to_15d when available."""
         from dataset.gazebo_occworld_dataset import GazeboOccWorldDataset, DatasetConfig
+        from dataset.rotation_utils import quat_wxyz_to_rotation_6d_np
 
         frame_id = '000001'
         pose_path = os.path.join(self.session_dir, 'poses', f'{frame_id}.json')
@@ -365,11 +368,12 @@ class TestDatasetWithMockData(unittest.TestCase):
         )
         pose = dataset._load_pose(self.session_dir, frame_id).numpy()
 
-        expected_quat = np.array([0.5, -0.1, 0.2, -0.3], dtype=np.float32)
-        expected_quat = expected_quat / np.linalg.norm(expected_quat)
+        quat_wxyz = np.array([0.5, -0.1, 0.2, -0.3], dtype=np.float32)
+        quat_wxyz = quat_wxyz / np.linalg.norm(quat_wxyz)
+        expected_6d = quat_wxyz_to_rotation_6d_np(quat_wxyz)
         np.testing.assert_allclose(pose[:3], np.array([1.0, 2.0, 3.0], dtype=np.float32))
-        np.testing.assert_allclose(pose[3:7], expected_quat, rtol=1e-6, atol=1e-6)
-        np.testing.assert_allclose(pose[7:], np.array([4.0, 5.0, 6.0, 0.7, 0.8, 0.9], dtype=np.float32))
+        np.testing.assert_allclose(pose[3:9], expected_6d, rtol=1e-5, atol=1e-5)
+        np.testing.assert_allclose(pose[9:], np.array([4.0, 5.0, 6.0, 0.7, 0.8, 0.9], dtype=np.float32))
 
 
 class TestVoxelization(unittest.TestCase):

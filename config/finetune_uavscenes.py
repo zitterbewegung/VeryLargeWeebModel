@@ -73,7 +73,7 @@ dataset_config = dict(
     fallback_to_lidar_center=True,
     min_in_range_ratio=0.01,
     normalize_pose_to_first_frame=True,
-    pose_dim=13,
+    pose_dim=15,
     val_ratio=0.1,
     test_ratio=0.1,
 )
@@ -110,7 +110,7 @@ model = dict(
     dropout=0.1,
 
     # 6DoF settings
-    pose_dim=13,
+    pose_dim=15,
     uncertainty_dim=6,
     place_embedding_dim=256,
 

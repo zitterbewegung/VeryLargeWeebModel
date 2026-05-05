@@ -2,9 +2,11 @@
 """
 3D Occupancy Data Augmentation Transforms for Training
 
-Implements geometric augmentations for 3D occupancy grids and corresponding 6DoF poses.
-Designed for training world models with spatial data augmentation while maintaining
-physical consistency across temporal sequences.
+Implements geometric augmentations for 3D occupancy grids and corresponding 6DoF poses
+using the 6D rotation representation (Zhou et al., CVPR 2019).
+
+Pose format (15D):
+    [x, y, z, r1x, r1y, r1z, r2x, r2y, r2z, vx, vy, vz, wx, wy, wz]
 
 Transform classes:
     - RandomFlip3D: Random flips along X or Y axis
@@ -24,39 +26,36 @@ from typing import Dict, List, Tuple, Optional, Callable
 import numpy as np
 import torch
 
+from dataset.rotation_utils import rotation_6d_to_matrix, matrix_to_rotation_6d
 
-def quaternion_multiply(q1: np.ndarray, q2: np.ndarray) -> np.ndarray:
-    """
-    Multiply two quaternions in [w, x, y, z] format.
 
-    Args:
-        q1: First quaternion [w, x, y, z]
-        q2: Second quaternion [w, x, y, z]
+def _get_z_rotation_matrix(k: int) -> torch.Tensor:
+    """Get 3x3 rotation matrix for k * 90 degrees around Z axis."""
+    angle = k * np.pi / 2
+    c, s = np.cos(angle), np.sin(angle)
+    return torch.tensor([
+        [c, -s, 0],
+        [s,  c, 0],
+        [0,  0, 1],
+    ], dtype=torch.float32)
 
-    Returns:
-        Result quaternion [w, x, y, z]
-    """
-    w1, x1, y1, z1 = q1
-    w2, x2, y2, z2 = q2
 
-    w = w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2
-    x = w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2
-    y = w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2
-    z = w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2
-
-    return np.array([w, x, y, z], dtype=np.float32)
+def _get_flip_matrix(flip_x: bool, flip_y: bool) -> torch.Tensor:
+    """Get 3x3 reflection matrix for X and/or Y flips."""
+    sx = -1.0 if flip_x else 1.0
+    sy = -1.0 if flip_y else 1.0
+    return torch.tensor([
+        [sx, 0,  0],
+        [0,  sy, 0],
+        [0,  0,  1],
+    ], dtype=torch.float32)
 
 
 class RandomFlip3D:
     """
     Randomly flip occupancy grids and corresponding poses along X or Y axis.
 
-    Flipping operations:
-    - X-axis flip: Flips along X (dim 0), negates x position and vx velocity
-    - Y-axis flip: Flips along Y (dim 1), negates y position and vy velocity
-
-    For simplicity, quaternions are kept unchanged as rotation symmetry is preserved
-    in most aerial navigation scenarios.
+    Works with 15D pose format (6D rotation).
 
     Args:
         p: Probability of applying flip for each axis (default: 0.5)
@@ -68,73 +67,64 @@ class RandomFlip3D:
         self.axes = axes
 
     def __call__(self, sample: Dict) -> Dict:
-        """
-        Apply random flips to sample.
-
-        Args:
-            sample: Dictionary with keys:
-                - history_occupancy: Tensor [T_h, X, Y, Z]
-                - future_occupancy: Tensor [T_f, X, Y, Z]
-                - history_poses: Tensor [T_h, 13]
-                - future_poses: Tensor [T_f, 13]
-
-        Returns:
-            Transformed sample dictionary
-        """
-        # Check which flips to apply
         flip_x = 'x' in self.axes and random.random() < self.p
         flip_y = 'y' in self.axes and random.random() < self.p
 
         if not flip_x and not flip_y:
             return sample
 
+        # Build reflection matrix for rotation composition (move to poses' device)
+        flip_mat = _get_flip_matrix(flip_x, flip_y)
+
         result = {}
 
         for key, value in sample.items():
-            # Handle occupancy tensors
             if key in ('history_occupancy', 'future_occupancy'):
                 if isinstance(value, torch.Tensor):
                     occ = value.clone()
-                    # Occupancy shape: [T, X, Y, Z]
-                    # Spatial dimensions start at index 1
                     if flip_x:
-                        occ = torch.flip(occ, dims=[1])  # Flip X dimension
+                        occ = torch.flip(occ, dims=[1])
                     if flip_y:
-                        occ = torch.flip(occ, dims=[2])  # Flip Y dimension
+                        occ = torch.flip(occ, dims=[2])
                     result[key] = occ
                 else:
                     result[key] = value
 
-            # Handle pose tensors
             elif key in ('history_poses', 'future_poses'):
                 if isinstance(value, torch.Tensor):
                     poses = value.clone()
-                    # Pose format: [x, y, z, qw, qx, qy, qz, vx, vy, vz, wx, wy, wz]
-                    # Indices: [0, 1, 2, 3,  4,  5,  6,  7,  8,  9,  10, 11, 12]
+                    # 15D: [x, y, z, r1(3), r2(3), vx, vy, vz, wx, wy, wz]
 
+                    # Position: apply flip
                     if flip_x:
-                        poses[..., 0] = -poses[..., 0]   # Negate x position
-                        poses[..., 5] = -poses[..., 5]   # Negate qy (quaternion reflection about YZ plane)
-                        poses[..., 6] = -poses[..., 6]   # Negate qz
-                        poses[..., 7] = -poses[..., 7]   # Negate vx velocity
-                        if poses.shape[-1] > 10:
-                            poses[..., 11] = -poses[..., 11]  # Negate wy angular velocity
-                            poses[..., 12] = -poses[..., 12]  # Negate wz angular velocity
-
+                        poses[..., 0] = -poses[..., 0]
                     if flip_y:
-                        poses[..., 1] = -poses[..., 1]   # Negate y position
-                        poses[..., 4] = -poses[..., 4]   # Negate qx (quaternion reflection about XZ plane)
-                        poses[..., 6] = -poses[..., 6]   # Negate qz
-                        poses[..., 8] = -poses[..., 8]   # Negate vy velocity
-                        if poses.shape[-1] > 10:
-                            poses[..., 10] = -poses[..., 10]  # Negate wx angular velocity
-                            poses[..., 12] = -poses[..., 12]  # Negate wz angular velocity
+                        poses[..., 1] = -poses[..., 1]
+
+                    # Rotation: compose with reflection matrix
+                    # Move flip_mat to same device as poses for GPU compatibility
+                    flip_mat_dev = flip_mat.to(poses.device)
+                    rot6d = poses[..., 3:9]
+                    rot_mat = rotation_6d_to_matrix(rot6d)   # [..., 3, 3]
+                    new_mat = flip_mat_dev @ rot_mat          # reflection * rotation
+                    poses[..., 3:9] = matrix_to_rotation_6d(new_mat)
+
+                    # Linear velocity
+                    if flip_x:
+                        poses[..., 9] = -poses[..., 9]    # Negate vx
+                    if flip_y:
+                        poses[..., 10] = -poses[..., 10]   # Negate vy
+
+                    # Angular velocity is a pseudovector: transforms as det(M) * M @ omega
+                    # This correctly handles the double-flip case (det=+1, rotation not reflection)
+                    if poses.shape[-1] > 12:
+                        ang_vel = poses[..., 12:15].clone()
+                        det = flip_mat_dev.det()  # -1 for single axis flip, +1 for both
+                        poses[..., 12:15] = det * (flip_mat_dev @ ang_vel.unsqueeze(-1)).squeeze(-1)
 
                     result[key] = poses
                 else:
                     result[key] = value
-
-            # Pass through other keys unchanged
             else:
                 result[key] = value
 
@@ -143,11 +133,10 @@ class RandomFlip3D:
 
 class RandomRotate90:
     """
-    Randomly rotate occupancy and poses by 90° multiples around Z axis.
+    Randomly rotate occupancy and poses by 90 degree multiples around Z axis.
 
-    Rotations are sampled from {90°, 180°, 270°} and applied to both
-    occupancy grids and pose vectors. This preserves the Manhattan-world
-    structure common in urban environments.
+    Works with 15D pose format (6D rotation). Rotation is composed via
+    matrix multiplication instead of quaternion multiply.
 
     Args:
         p: Probability of applying rotation (default: 0.5)
@@ -157,105 +146,63 @@ class RandomRotate90:
         self.p = p
 
     def _rotate_position_2d(self, pos: torch.Tensor, k: int) -> torch.Tensor:
-        """
-        Rotate 2D position (x, y) by k * 90 degrees.
-
-        Args:
-            pos: Position tensor [..., 2]
-            k: Number of 90° rotations (1, 2, or 3)
-
-        Returns:
-            Rotated position
-        """
+        """Rotate 2D position (x, y) by k * 90 degrees CCW."""
         x, y = pos[..., 0], pos[..., 1]
 
-        if k == 1:  # 90° CCW: (x, y) -> (-y, x)
+        if k == 1:    # 90 CCW: (x, y) -> (-y, x)
             return torch.stack([-y, x], dim=-1)
-        elif k == 2:  # 180°: (x, y) -> (-x, -y)
+        elif k == 2:  # 180: (x, y) -> (-x, -y)
             return torch.stack([-x, -y], dim=-1)
-        elif k == 3:  # 270° CCW: (x, y) -> (y, -x)
+        elif k == 3:  # 270 CCW: (x, y) -> (y, -x)
             return torch.stack([y, -x], dim=-1)
         else:
             return pos
 
-    def _get_z_rotation_quaternion(self, k: int) -> np.ndarray:
-        """
-        Get quaternion for k * 90° rotation around Z axis.
-
-        Args:
-            k: Number of 90° rotations (1, 2, or 3)
-
-        Returns:
-            Quaternion [w, x, y, z]
-        """
-        # Rotation around Z axis by angle θ: q = [cos(θ/2), 0, 0, sin(θ/2)]
-        angle = k * np.pi / 2  # k * 90° in radians
-        w = np.cos(angle / 2)
-        z = np.sin(angle / 2)
-        return np.array([w, 0.0, 0.0, z], dtype=np.float32)
-
     def __call__(self, sample: Dict) -> Dict:
-        """
-        Apply random 90° rotation to sample.
-
-        Args:
-            sample: Dictionary with occupancy and pose tensors
-
-        Returns:
-            Transformed sample dictionary
-        """
         if random.random() >= self.p:
             return sample
 
-        # Sample rotation: k ∈ {1, 2, 3} for {90°, 180°, 270°}
         k = random.randint(1, 3)
+        rot_mat = _get_z_rotation_matrix(k)  # [3, 3]
 
         result = {}
 
         for key, value in sample.items():
-            # Handle occupancy tensors
             if key in ('history_occupancy', 'future_occupancy'):
                 if isinstance(value, torch.Tensor):
                     occ = value.clone()
-                    # Occupancy shape: [T, X, Y, Z]
-                    # Rotate in XY plane (dims 1 and 2)
                     occ = torch.rot90(occ, k=k, dims=[1, 2])
                     result[key] = occ
                 else:
                     result[key] = value
 
-            # Handle pose tensors
             elif key in ('history_poses', 'future_poses'):
                 if isinstance(value, torch.Tensor):
                     poses = value.clone()
-                    # Pose format: [x, y, z, qw, qx, qy, qz, vx, vy, vz, wx, wy, wz]
+                    # 15D: [x, y, z, r1(3), r2(3), vx, vy, vz, wx, wy, wz]
 
                     # Rotate position (x, y)
-                    pos_2d = poses[..., :2]
-                    poses[..., :2] = self._rotate_position_2d(pos_2d, k)
+                    poses[..., :2] = self._rotate_position_2d(poses[..., :2], k)
+
+                    # Rotate 6D rotation via matrix composition
+                    rot_mat_dev = rot_mat.to(poses.device)
+                    rot6d = poses[..., 3:9]
+                    curr_mat = rotation_6d_to_matrix(rot6d)    # [..., 3, 3]
+                    new_mat = rot_mat_dev @ curr_mat            # Z-rotation * current
+                    poses[..., 3:9] = matrix_to_rotation_6d(new_mat)
 
                     # Rotate linear velocity (vx, vy)
-                    vel_2d = poses[..., 7:9]
-                    poses[..., 7:9] = self._rotate_position_2d(vel_2d, k)
+                    vel_2d = poses[..., 9:11]
+                    poses[..., 9:11] = self._rotate_position_2d(vel_2d, k)
 
-                    # Rotate quaternion
-                    q_rot = self._get_z_rotation_quaternion(k)
+                    # Rotate angular velocity (wx, wy); wz unchanged
+                    if poses.shape[-1] > 12:
+                        ang_vel_2d = poses[..., 12:14]
+                        poses[..., 12:14] = self._rotate_position_2d(ang_vel_2d, k)
 
-                    # Apply rotation to each timestep
-                    poses_np = poses.numpy()
-                    for t in range(poses_np.shape[0]):
-                        q_orig = poses_np[t, 3:7]  # [qw, qx, qy, qz]
-                        q_new = quaternion_multiply(q_rot, q_orig)
-                        # Normalize to prevent numerical drift
-                        q_new = q_new / (np.linalg.norm(q_new) + 1e-8)
-                        poses_np[t, 3:7] = q_new
-
-                    poses = torch.from_numpy(poses_np).float()
                     result[key] = poses
                 else:
                     result[key] = value
-
-            # Pass through other keys unchanged
             else:
                 result[key] = value
 
@@ -265,11 +212,6 @@ class RandomRotate90:
 class OccupancyDropout:
     """
     Randomly zero out occupied voxels to simulate sensor noise.
-
-    This augmentation simulates various sensor failure modes:
-    - LiDAR occlusion
-    - Sparse point clouds
-    - Measurement dropout
 
     Only applied to history_occupancy (observations), not future_occupancy (ground truth).
 
@@ -281,30 +223,14 @@ class OccupancyDropout:
         self.p = p
 
     def __call__(self, sample: Dict) -> Dict:
-        """
-        Apply occupancy dropout to sample.
-
-        Args:
-            sample: Dictionary with occupancy tensors
-
-        Returns:
-            Transformed sample dictionary
-        """
         result = {}
 
         for key, value in sample.items():
-            # Only apply to history_occupancy, not future (which is ground truth)
             if key == 'history_occupancy' and isinstance(value, torch.Tensor):
                 occ = value.clone()
-
-                # Create dropout mask: keep occupied voxels with probability (1 - p)
-                # Only apply to occupied voxels (value > 0.5)
                 dropout_mask = torch.rand_like(occ) > self.p
                 occupied_mask = occ > 0.5
-
-                # Zero out dropped occupied voxels
                 occ = occ * (dropout_mask | ~occupied_mask).float()
-
                 result[key] = occ
             else:
                 result[key] = value
@@ -313,26 +239,12 @@ class OccupancyDropout:
 
 
 class Compose:
-    """
-    Compose multiple transforms together.
-
-    Args:
-        transforms: List of transform callables
-    """
+    """Compose multiple transforms together."""
 
     def __init__(self, transforms: List[Callable]):
         self.transforms = transforms
 
     def __call__(self, sample: Dict) -> Dict:
-        """
-        Apply all transforms sequentially.
-
-        Args:
-            sample: Input sample dictionary
-
-        Returns:
-            Transformed sample dictionary
-        """
         for transform in self.transforms:
             sample = transform(sample)
         return sample
@@ -346,22 +258,13 @@ def get_train_transforms(
     """
     Get default training augmentation pipeline.
 
-    This pipeline includes:
-    1. Random horizontal/vertical flips
-    2. Random 90° rotations
-    3. Occupancy dropout (sensor noise simulation)
-
     Args:
         flip_p: Probability of flipping along each axis (default: 0.5)
-        rotate_p: Probability of applying 90° rotation (default: 0.5)
+        rotate_p: Probability of applying 90 degree rotation (default: 0.5)
         dropout_p: Probability of dropping each occupied voxel (default: 0.1)
 
     Returns:
         Composed transform pipeline
-
-    Example:
-        >>> transforms = get_train_transforms(flip_p=0.5, rotate_p=0.5)
-        >>> dataset = MyDataset(data_root, config, transform=transforms)
     """
     return Compose([
         RandomFlip3D(p=flip_p),

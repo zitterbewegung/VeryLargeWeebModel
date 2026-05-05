@@ -33,8 +33,8 @@ class TestActionConditionedInference:
         B = 2
         return {
             'history_occupancy': torch.rand(B, 4, 200, 200, 121),
-            'history_poses': torch.rand(B, 4, 13),
-            'planned_trajectory': torch.rand(B, 6, 13),
+            'history_poses': torch.rand(B, 4, 15),
+            'planned_trajectory': torch.rand(B, 6, 15),
         }
 
     def test_forward_without_planned_trajectory(self, model, inputs):
@@ -48,7 +48,7 @@ class TestActionConditionedInference:
         assert 'future_occupancy' in outputs
         assert 'future_poses' in outputs
         assert outputs['future_occupancy'].shape == torch.Size([2, 6, 200, 200, 121])
-        assert outputs['future_poses'].shape == torch.Size([2, 6, 13])
+        assert outputs['future_poses'].shape == torch.Size([2, 6, 15])
 
     def test_forward_with_planned_trajectory(self, model, inputs):
         """Test that forward works with planned_trajectory."""
@@ -62,7 +62,7 @@ class TestActionConditionedInference:
         assert 'future_occupancy' in outputs
         assert 'future_poses' in outputs
         assert outputs['future_occupancy'].shape == torch.Size([2, 6, 200, 200, 121])
-        assert outputs['future_poses'].shape == torch.Size([2, 6, 13])
+        assert outputs['future_poses'].shape == torch.Size([2, 6, 15])
 
     def test_planned_trajectory_affects_occupancy(self, model, inputs):
         """Test that planned_trajectory changes occupancy predictions."""
@@ -100,8 +100,8 @@ class TestActionConditionedInference:
 
     def test_different_planned_trajectories_produce_different_occupancy(self, model, inputs):
         """Test that different planned trajectories produce different occupancy."""
-        planned_traj_1 = torch.rand(2, 6, 13)
-        planned_traj_2 = torch.rand(2, 6, 13)
+        planned_traj_1 = torch.rand(2, 6, 15)
+        planned_traj_2 = torch.rand(2, 6, 15)
 
         with torch.no_grad():
             outputs_1 = model(
@@ -122,7 +122,7 @@ class TestActionConditionedInference:
     def test_planned_trajectory_shape_validation(self, model, inputs):
         """Test that planned_trajectory with wrong shape is handled correctly."""
         # This should work - model will broadcast/handle it
-        wrong_shape = torch.rand(2, 3, 13)  # Wrong number of timesteps
+        wrong_shape = torch.rand(2, 3, 15)  # Wrong number of timesteps
 
         # The forward pass should either work or raise a clear error
         # (depends on implementation details - just verify it doesn't crash silently)

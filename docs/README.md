@@ -4,7 +4,7 @@
 
 | File | Description |
 |------|-------------|
-| [TRAINING.md](TRAINING.md) | **Complete training guide** (commands, configs, hardware, troubleshooting) |
+| [../TRAINING.md](../TRAINING.md) | Single end-to-end training run walkthrough |
 | [vastai_deployment.md](vastai_deployment.md) | Vast.ai cloud deployment |
 | [lambda_cloud_deployment.md](lambda_cloud_deployment.md) | Lambda Cloud deployment |
 | [training_guide.md](training_guide.md) | Extended training reference (VQVAE, OccWorld integration modes) |
@@ -22,7 +22,7 @@
 
 ## Quick Start
 
-1. Read [TRAINING.md](TRAINING.md) for the complete training workflow
+1. Read [../TRAINING.md](../TRAINING.md) for the complete training workflow
 2. For cloud training, see deployment guides for [Vast.ai](vastai_deployment.md) or [Lambda](lambda_cloud_deployment.md)
 3. See [../ATTRIBUTION.md](../ATTRIBUTION.md) for data licensing
 

@@ -26,6 +26,9 @@ sys.path.insert(0, PROJECT_ROOT)
 
 data_root = os.path.join(PROJECT_ROOT, 'data/tokyo_gazebo/')
 
+# Dataset type for train.py auto-detection
+dataset_type = 'gazebo'
+
 # Extended occupancy range for aerial vehicles
 point_cloud_range = [-40.0, -40.0, -2.0, 40.0, 40.0, 150.0]
 voxel_size = [0.4, 0.4, 1.25]
@@ -90,7 +93,7 @@ model = dict(
     dropout=0.1,
 
     # 6DoF settings
-    pose_dim=13,  # x,y,z, quat(4), linear_vel(3), angular_vel(3)
+    pose_dim=15,  # x,y,z, 6D_rot(6), linear_vel(3), angular_vel(3)
     uncertainty_dim=6,  # Position (3) + Orientation (3) covariance
     place_embedding_dim=256,
 
@@ -108,7 +111,7 @@ model = dict(
 loss = dict(
     # Occupancy prediction (primary task)
     occ_weight=1.0,
-    pos_weight=10.0,  # BCE weight for occupied voxels
+    recall_weight=10.0,  # Penalize missed occupied voxels (false negatives)
 
     # 6DoF pose prediction
     pose_weight=0.5,

@@ -40,8 +40,6 @@ from models.occworld_6dof import (
     OccWorld6DoF,
     OccWorld6DoFConfig,
     FuturePoseRNN,
-    safe_quat_normalize,
-    quaternion_multiply,
 )
 from train import SimpleOccupancyModel, OccupancyLoss, validate, train_epoch
 
@@ -63,8 +61,8 @@ class MockDataset(Dataset):
         return {
             'history_occupancy': torch.rand(self.T_h, *self.grid),
             'future_occupancy': (torch.rand(self.T_f, *self.grid) > 0.9).float(),
-            'history_poses': torch.randn(self.T_h, 13),
-            'future_poses': torch.randn(self.T_f, 13),
+            'history_poses': torch.randn(self.T_h, 15),
+            'future_poses': torch.randn(self.T_f, 15),
             'agent_type': 1,
             'domain_tag': 'sim',
         }
@@ -175,8 +173,8 @@ class TestCheckpointSaveLoadRoundTrip(unittest.TestCase):
         # Do one training step
         dummy_input = {
             'history_occ': torch.rand(2, 2, 8, 8, 4),
-            'history_poses': torch.randn(2, 2, 13),
-            'future_poses': torch.randn(2, 2, 13),
+            'history_poses': torch.randn(2, 2, 15),
+            'future_poses': torch.randn(2, 2, 15),
         }
         outputs = model1(
             dummy_input['history_occ'],
@@ -753,8 +751,8 @@ class TestModelEvalMode(unittest.TestCase):
 
         # Create input
         history_occ = torch.rand(2, 2, 8, 8, 4)
-        history_poses = torch.randn(2, 2, 13)
-        future_poses = torch.randn(2, 2, 13)
+        history_poses = torch.randn(2, 2, 15)
+        future_poses = torch.randn(2, 2, 15)
 
         # Run twice
         with torch.no_grad():
@@ -784,8 +782,8 @@ class TestModelEvalMode(unittest.TestCase):
 
         # Create input
         history_occ = torch.rand(2, 2, 8, 8, 4)
-        history_poses = torch.randn(2, 2, 13)
-        future_poses = torch.randn(2, 2, 13)
+        history_poses = torch.randn(2, 2, 15)
+        future_poses = torch.randn(2, 2, 15)
 
         # Train mode: run twice (should differ due to dropout)
         model.train()
@@ -818,96 +816,6 @@ class TestModelEvalMode(unittest.TestCase):
 
         # Note: With high dropout, outputs should differ, but we can't guarantee it
         # So we just check that the test runs without error
-
-
-class TestQuaternionEdgeCases(unittest.TestCase):
-    """Test quaternion operations with edge cases."""
-
-    def test_quaternion_180_degrees(self):
-        """Test 180 degree rotation doesn't produce NaN."""
-        # 180 degree rotation around z-axis: [0, 0, 0, 1]
-        q_180 = torch.tensor([[0.0, 0.0, 0.0, 1.0]])
-
-        # Normalize
-        q_norm = safe_quat_normalize(q_180)
-
-        # Should not have NaN
-        self.assertFalse(torch.isnan(q_norm).any(), "Normalized quaternion has NaN")
-
-        # Should be unit length
-        norm = torch.norm(q_norm, p=2, dim=-1)
-        self.assertAlmostEqual(norm.item(), 1.0, places=5)
-
-    def test_quaternion_near_identity(self):
-        """Test quaternion very close to identity."""
-        # Nearly identity: [1, ε, ε, ε]
-        q_identity = torch.tensor([[1.0, 1e-8, 1e-8, 1e-8]])
-
-        # Normalize
-        q_norm = safe_quat_normalize(q_identity)
-
-        # Should not have NaN
-        self.assertFalse(torch.isnan(q_norm).any())
-
-        # Should be close to [1, 0, 0, 0]
-        expected = torch.tensor([[1.0, 0.0, 0.0, 0.0]])
-        self.assertTrue(torch.allclose(q_norm, expected, atol=1e-6))
-
-    def test_quaternion_double_cover(self):
-        """Test that q and -q produce same rotation (double cover property)."""
-        # Random quaternion
-        q1 = torch.randn(1, 4)
-        q1 = safe_quat_normalize(q1)
-
-        # Negated quaternion
-        q2 = -q1
-
-        # Both should be valid unit quaternions
-        norm1 = torch.norm(q1, p=2, dim=-1)
-        norm2 = torch.norm(q2, p=2, dim=-1)
-        self.assertAlmostEqual(norm1.item(), 1.0, places=5)
-        self.assertAlmostEqual(norm2.item(), 1.0, places=5)
-
-        # Convert to rotation matrices (not implemented here, just verify norms)
-        # In a full implementation, would verify R(q1) == R(q2)
-
-    def test_quaternion_multiply_identity(self):
-        """Test quaternion multiplication with identity."""
-        # Random quaternion
-        q = torch.randn(2, 4)
-        q = safe_quat_normalize(q)
-
-        # Identity quaternion [1, 0, 0, 0]
-        identity = torch.zeros(2, 4)
-        identity[:, 0] = 1.0
-
-        # q * identity = q
-        result = quaternion_multiply(q, identity)
-        self.assertTrue(torch.allclose(result, q, atol=1e-6))
-
-        # identity * q = q
-        result2 = quaternion_multiply(identity, q)
-        self.assertTrue(torch.allclose(result2, q, atol=1e-6))
-
-    def test_quaternion_multiply_inverse(self):
-        """Test quaternion * conjugate gives identity."""
-        # Random quaternion
-        q = torch.randn(2, 4)
-        q = safe_quat_normalize(q)
-
-        # Conjugate: [w, -x, -y, -z]
-        q_conj = q.clone()
-        q_conj[:, 1:] *= -1
-
-        # q * q_conj should be close to identity
-        result = quaternion_multiply(q, q_conj)
-
-        # Should be close to [1, 0, 0, 0]
-        identity = torch.zeros_like(result)
-        identity[:, 0] = 1.0
-
-        self.assertTrue(torch.allclose(result, identity, atol=1e-5),
-                       f"q * q_conj should be identity, got {result}")
 
 
 if __name__ == '__main__':
