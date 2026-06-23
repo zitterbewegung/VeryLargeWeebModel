@@ -30,7 +30,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-  "pytest>=7.0.0",
+  "pytest>=9.0.3",
 ]
 full = [
   "torch==2.9.1",
